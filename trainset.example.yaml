@@ -13,6 +13,7 @@
 #     env_file: /etc/marshalyard/goodshed.env  # default none; secrets, which `config` names as ${NAME}
 #     config:                   # any setting of the component's own file, over what trainset sets
 #       limits: { tenant: 20GiB }
+#       stationmaster: { max_age: 1d }  # refuse everything if stationmaster is away this long; default never
 
 # A function, and the events that it gets. Push its code to localhost:8070/default/resize first.
 #   roundhouse:

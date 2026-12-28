@@ -5,20 +5,22 @@ Part of [marshalyard](https://github.com/marshalyard), a small modular serverles
 A train set comes in one box: put the track together, and it runs. trainset puts marshalyard on one Linux machine with
 one command, and keeps it as one file says.
 
-> **Status: early.** `trainset up` and `trainset plan` work on a machine that has Docker. An installer, updates, backups
-> and access from other machines come [later](#plan). The
-> [design](https://marshalyard.github.io/docs/design/trainset.html) covers the whole.
+> **Status: early.** It installs the platform and changes, repairs and removes it. Updates, backups and access from other
+> machines come [later](#plan). The [design](https://marshalyard.github.io/docs/design/trainset.html) covers the whole.
 
 ## Use it
 
-You need Linux, Docker with Docker Compose, and Rust 1.95 or newer to build it.
+You need a Linux machine with systemd, x86_64 or ARM with 64 bits.
 
 ```sh
-cargo build --release
-sudo ./target/release/trainset up
+curl -fsSL https://github.com/marshalyard/trainset/releases/latest/download/install.sh | sh
 ```
 
-It makes the keys, connects [stationmaster](https://github.com/marshalyard/stationmaster),
+[The script](install.sh) is short. It puts the program in `/usr/local/bin` after comparing its checksum, and runs `sudo
+trainset up`. To do without it, download the program from the [releases](https://github.com/marshalyard/trainset/releases)
+and do the same by hand. Then [run a first function](https://marshalyard.github.io/docs/first-function.html).
+
+`up` makes the keys, connects [stationmaster](https://github.com/marshalyard/stationmaster),
 [goodshed](https://github.com/marshalyard/goodshed), [roundhouse](https://github.com/marshalyard/roundhouse) and
 [pointsman](https://github.com/marshalyard/pointsman) with each other, and waits until each is ready.
 
@@ -26,6 +28,18 @@ It makes the keys, connects [stationmaster](https://github.com/marshalyard/stati
 |---|---|
 | `trainset up` | makes the platform as the file says: installs, changes and repairs. Doing it again changes nothing |
 | `trainset plan` | shows what `up` would change, and changes nothing |
+| `trainset status` | shows version, space used and health of each component. It fails if one is not ready |
+| `trainset token --for <component>` | a token of the owner: for an hour for goodshed, to push with, and else for a minute |
+| `trainset down` | stops everything until the next `up` |
+| `trainset remove` | removes the containers and generated files, and the settings if nobody changed them. With `--data` also the data, the components' keys and `trainset.yaml`, after you type the installation's name. It names your own files that stay, such as an `env_file` |
+
+All but `token` need `sudo`.
+
+**Docker** is installed by `up` if it is missing and you say yes, on Arch, Debian, Ubuntu and Fedora and what is made
+from Arch or Ubuntu. You see the commands first. They are those of
+[Docker's documentation](https://docs.docker.com/engine/install/), or Arch's own packages. Without a terminal, `up` only
+shows them. It adds nobody to the group `docker`, as that is [the same as giving them root](https://docs.docker.com/engine/security/).
+`remove` leaves Docker.
 
 ## The file
 
@@ -42,7 +56,7 @@ components:
 
 - **Sections are merged** with what trainset sets. Anything else, lists included, replaces it.
 - **Three things are trainset's to decide:** `server.listen`, `storage.path` and `stationmaster`. Use `port` and `folder`
-  instead.
+  instead. Of `stationmaster`, only `max_age` can be set.
 - **Secrets** go in an `env_file` that nobody else can read, and `config` names them as `${NAME}`.
 - **`enabled: false`** leaves a component out. Its data stays.
 
@@ -68,12 +82,13 @@ checked just before it starts. Then only the components that differ are restarte
 - **Without `sudo`** it works for someone who may use Docker, if `folder` and `TRAINSET_CONFIG` are theirs. The containers
   then run as that user.
 
-## A first function
+## Build it
 
-The platform starts empty. Push a WebAssembly component to goodshed with [ORAS](https://oras.land), name it in the file
-with the digest that this prints, and say which events it gets. The
-[example](trainset.example.yaml) has all three. [`tests/end-to-end.sh`](tests/end-to-end.sh) goes the whole way, from an empty
-machine to an event that a function has answered.
+```sh
+cargo build --release    # Rust 1.95 or newer
+```
+
+`tests/end-to-end.sh` installs, uses and removes everything on a fresh machine.
 
 ## Tested together
 
@@ -83,7 +98,7 @@ warning.
 ## Plan
 
 1. `up` and `plan`. Working.
-2. An installer that also brings Docker, `status`, `down` and `remove`.
+2. An installer that also brings Docker, `status`, `down` and `remove`. Working.
 3. Backups and updates.
 4. Access from other machines, with TLS.
 

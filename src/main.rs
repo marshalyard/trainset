@@ -4,14 +4,21 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use tokio::runtime::{Builder, Runtime};
+
 use trainset::config::{self, Settings};
-use trainset::files;
-use trainset::platform::Me;
-use trainset::up;
+use trainset::platform::{token, Me};
+use trainset::{docker, files, install, manage, up};
 
 const USAGE: &str = "usage:
   trainset up       make the platform as the file says; also changes and repairs it
   trainset plan     show what `up` would change, and change nothing
+  trainset status   show how each component is
+  trainset token --for <component>
+                    a token of the owner, for signing in at goodshed or for one request
+  trainset down     stop everything until the next `up`
+  trainset remove [--data]
+                    remove everything but the data, or that too
   trainset --version | --help
 
 The file is /etc/marshalyard/trainset.yaml, or what TRAINSET_CONFIG names.";
@@ -30,6 +37,19 @@ fn main() -> ExitCode {
         }
         ["up"] => run_up(),
         ["plan"] => run_plan(),
+        ["status"] => match run_status() {
+            Ok(true) => Ok(()),
+            // It has said what is wrong.
+            Ok(false) => return ExitCode::FAILURE,
+            Err(problem) => Err(problem),
+        },
+        ["token", "--for", component] => {
+            let token = Me::find(&env).and_then(|me| token(&me, component));
+            token.map(|token| println!("{token}"))
+        }
+        ["down"] => load(&path()).and_then(|settings| manage::down(&settings)),
+        ["remove"] => run_remove(false),
+        ["remove", "--data"] => run_remove(true),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -79,13 +99,29 @@ fn patience() -> Result<Duration, String> {
     telegraph::config::duration(&text).map_err(|problem| format!("TRAINSET_PATIENCE {problem}"))
 }
 
+fn run_status() -> Result<bool, String> {
+    let (settings, me) = (load(&path())?, Me::find(&env)?);
+    runtime()?.block_on(manage::status(&settings, &me))
+}
+
+fn run_remove(with_data: bool) -> Result<(), String> {
+    let path = path();
+    manage::remove(&load(&path)?, &path, with_data, &mut install::ask)
+}
+
+fn runtime() -> Result<Runtime, String> {
+    let mut builder = Builder::new_current_thread();
+    let runtime = builder.enable_all().build();
+    runtime.map_err(|problem| problem.to_string())
+}
+
 fn run_up() -> Result<(), String> {
     let (path, me, patience) = (path(), Me::find(&env)?, patience()?);
     let settings = load(&path)?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|problem| problem.to_string())?;
+    if !docker::is_there() {
+        let about = files::read(Path::new("/etc/os-release"))?.unwrap_or_default();
+        install::docker(&about, me.is_root(), &mut install::ask, &mut install::run)?;
+    }
     // First, as it says how to go on if something is refused. All of it is a comment.
     if files::read(&path)?.is_none() {
         if let Some(folder) = path.parent() {
@@ -93,7 +129,7 @@ fn run_up() -> Result<(), String> {
         }
         files::write(&path, config::TEMPLATE, 0o644, None)?;
     }
-    runtime.block_on(up::up(&settings, &me, patience))?;
+    runtime()?.block_on(up::up(&settings, &me, patience))?;
     println!();
     println!(
         "Only this machine can reach it. Your key: {}",

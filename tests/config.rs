@@ -96,7 +96,11 @@ fn what_trainset_decides_cannot_be_set() {
     for (config, field) in [
         ("server: { listen: '0.0.0.0:1' }", "server.listen"),
         ("storage: { path: /tmp }", "storage.path"),
-        ("stationmaster: { url: 'http://a' }", "stationmaster"),
+        ("stationmaster: { url: 'http://a' }", "stationmaster.url"),
+        (
+            "stationmaster: { max_age: 1d, public_key: a }",
+            "stationmaster.public_key",
+        ),
         // These would remove the section, and what trainset sets in it.
         ("server:", "server"),
         ("storage: none", "storage"),
@@ -131,6 +135,13 @@ fn sections_are_merged_and_anything_else_is_replaced() {
     assert!(registries.keys().eq(["goodshed:8070", "other"]));
     assert_eq!(config(&made, "pointsman")["routes"][0]["to"], json!(["a"]));
     assert!(config(&made, "stationmaster")["stationmaster"].is_null());
+}
+
+#[test]
+fn how_old_the_policies_may_be_can_be_set() {
+    let made = made("{ components: { goodshed: { config: { stationmaster: { max_age: 1d } } } } }");
+    let there = json!({"url": "http://stationmaster:8060", "public_key": "ab12", "max_age": "1d"});
+    assert_eq!(config(&made, "goodshed")["stationmaster"], there);
 }
 
 #[test]

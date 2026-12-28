@@ -1,0 +1,64 @@
+name: Release
+
+# Every merge into main is tagged and released (ADR 8). The workflow that components share publishes an image, which
+# trainset has none of, so only the tag is made by the shared one.
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  tag:
+    name: Tag
+    permissions:
+      contents: write
+    uses: marshalyard/.github/.github/workflows/tag.yml@main
+
+  build:
+    name: Build
+    needs: tag
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build.yml
+    with:
+      version: ${{ needs.tag.outputs.version }}
+
+  publish:
+    name: Publish
+    needs: [tag, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+      # The notes are the merged pull request, as for the components.
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.tag.outputs.tag }}
+        run: |
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq '.[0].number // empty')
+          if [ -n "$pr" ]; then
+            gh pr view "$pr" --repo "$GITHUB_REPOSITORY" --json title,url,body \
+              --jq '"[" + .title + "](" + .url + ")\n\n" + .body'
+          fi >notes.md
+          gh release create "$TAG" release/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes-file notes.md
+
+  # As a user would, from GitHub. A failure leaves the release in place; it says that it should not be trusted.
+  smoke:
+    name: Smoke test (${{ matrix.runner }})
+    needs: [tag, publish]
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    env:
+      TRAINSET_DOWNLOAD: https://github.com/${{ github.repository }}/releases/download/${{ needs.tag.outputs.tag }}
+    steps:
+      - run: curl -fsSL "$TRAINSET_DOWNLOAD/install.sh" | sh
+      - run: sudo trainset status

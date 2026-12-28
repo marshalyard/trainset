@@ -94,6 +94,8 @@ def up(file, name):
     labels["com.docker.compose.oneoff"] = "False"
     all[key] = {"state": "running", "pid": child.pid, "labels": labels}
     save(all)
+    networks = set(load(HOME / "networks.json", [])) | {compose["name"]}
+    (HOME / "networks.json").write_text(json.dumps(sorted(networks)))
 
 
 def ps(args):
@@ -133,10 +135,6 @@ def docker(args):
             sys.exit(subprocess.run(program, env=env, stdin=subprocess.DEVNULL).returncode)
         case ["compose", "--file", file, "up", "--detach", "--no-deps", "--force-recreate", name]:
             up(file, name)
-        case ["compose", "--file", file, "stop", name]:
-            all = containers()
-            end(all[json.loads(Path(file).read_text())["name"] + "-" + name])
-            save(all)
         case ["stop", key]:
             all = containers()
             end(all[key])
@@ -144,6 +142,15 @@ def docker(args):
         case ["rm", key]:
             all = containers()
             assert all.pop(key)["state"] == "exited"
+            save(all)
+        case ["network", "ls", "--quiet", "--filter", wanted]:
+            wanted = wanted.removeprefix("label=com.docker.compose.project=")
+            print("\n".join(name for name in load(HOME / "networks.json", []) if name == wanted))
+        case ["network", "rm", name]:
+            (HOME / "networks.json").write_text(json.dumps([n for n in load(HOME / "networks.json", []) if n != name]))
+        case ["rm", "--force", key]:
+            all = containers()
+            end(all.pop(key))
             save(all)
         case ["logs", "--tail", "20", key]:
             print((HOME / f"{key}.log").read_text(), end="", file=sys.stderr)

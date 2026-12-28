@@ -182,8 +182,15 @@ fn decided_here(check: &mut Check<'_>, at: &str, config: &Map<String, Value>) {
             Some(_) => check.fail(&field, "must have settings by name"),
         }
     }
-    if config.contains_key("stationmaster") {
-        let problem = "trainset decides this, as it connects the components";
-        check.fail(&format!("{at}.config.stationmaster"), problem);
+    let field = format!("{at}.config.stationmaster");
+    match config.get("stationmaster") {
+        None => {}
+        Some(Value::Object(settings)) => {
+            for key in settings.keys().filter(|key| *key != "max_age") {
+                let problem = "trainset decides this, as it connects the components";
+                check.fail(&format!("{field}.{key}"), problem);
+            }
+        }
+        Some(_) => check.fail(&field, "must have settings by name"),
     }
 }

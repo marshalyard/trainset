@@ -122,6 +122,28 @@ impl Machine {
         self.command(verb).output().unwrap().into()
     }
 
+    /// Runs it at a terminal of its own, where someone answers a question that ends like this.
+    pub fn typing(&self, verbs: &[&str], question: &str, answer: &str) -> Said {
+        let typing = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/type.py");
+        self.through(&[typing, question, answer], verbs)
+    }
+
+    /// Runs it where nobody can be asked.
+    pub fn alone(&self, verbs: &[&str]) -> Said {
+        let alone = "import os, sys; os.setsid(); os.execv(sys.argv[1], sys.argv[1:])";
+        self.through(&["-c", alone], verbs)
+    }
+
+    fn through(&self, python: &[&str], verbs: &[&str]) -> Said {
+        let mut command = Command::new("python3");
+        command.args(python);
+        command.arg(env!("CARGO_BIN_EXE_trainset")).args(verbs);
+        for (name, value) in self.command("").get_envs() {
+            command.env(name, value.unwrap());
+        }
+        command.output().unwrap().into()
+    }
+
     #[track_caller]
     pub fn up(&self) -> String {
         let said = self.run("up");

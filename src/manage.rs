@@ -1,0 +1,219 @@
+//! What is there already: how it is, stopping it, and removing it.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::io::ErrorKind;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+use crate::config::{Settings, COMPONENTS, TEMPLATE};
+use crate::docker::{starts_with_machine, Docker};
+use crate::files;
+use crate::generate::project;
+use crate::install::Ask;
+use crate::platform::{Me, Place};
+use crate::station::Web;
+use crate::up::{is_the_same, plan};
+
+/// Where the settings are, unless they are named.
+const ETC: &str = "/etc/marshalyard";
+
+/// Shows each component, and says whether all is well.
+pub async fn status(settings: &Settings, me: &Me) -> Result<bool, String> {
+    let (plan, warnings) = plan(settings, me)?;
+    let containers = Docker::new(project(&settings.name))?.containers()?;
+    let (place, web) = (Place::new(settings), Web::new()?);
+    let mut is_well = true;
+    for component in &settings.components {
+        let name = component.name;
+        let there = containers.get(name);
+        let state = match there {
+            None => "not installed".into(),
+            Some(there) if !there.is_running => "does not run".into(),
+            Some(_) => match web.is_ready(name, component.port).await {
+                Ok(()) => "ready".into(),
+                Err(problem) => format!("not ready: {problem}"),
+            },
+        };
+        is_well &= state == "ready";
+        let version = there.map_or("-", |there| &there.version);
+        let used = size(used(&place.data(name))?);
+        println!("  {name:<14} {version:<8} {used:>9}  {state}");
+    }
+    println!("\n{} of the disk are free.", size(place.free()?));
+    for warning in warnings {
+        eprintln!("warning: {warning}");
+    }
+    if !plan.is_empty() {
+        println!("Not everything is as the file says: `trainset plan` shows what, and `trainset up` changes it.");
+    }
+    if !starts_with_machine() {
+        eprintln!("warning: Docker does not start with this machine; `systemctl enable docker.service` changes that");
+    }
+    Ok(is_well)
+}
+
+/// What a folder takes of the disk.
+fn used(path: &Path) -> Result<u64, String> {
+    let about = match fs::symlink_metadata(path) {
+        // Components delete files meanwhile.
+        Err(problem) if problem.kind() == ErrorKind::NotFound => return Ok(0),
+        about => about.map_err(|problem| files::at(path, &problem))?,
+    };
+    let mut sum = about.blocks() * 512;
+    if about.is_dir() {
+        for entry in fs::read_dir(path).map_err(|problem| files::at(path, &problem))? {
+            sum += used(&entry.map_err(|problem| files::at(path, &problem))?.path())?;
+        }
+    }
+    Ok(sum)
+}
+
+fn size(bytes: u64) -> String {
+    match bytes >> 20 {
+        0 => format!("{} KiB", bytes >> 10),
+        mib @ 1..10_240 => format!("{mib} MiB"),
+        mib => format!("{} GiB", mib >> 10),
+    }
+}
+
+/// Stops everything. Those that others need are stopped last.
+pub fn down(settings: &Settings) -> Result<(), String> {
+    let docker = Docker::new(project(&settings.name))?;
+    let place = Place::new(settings);
+    let containers = docker.containers()?;
+    is_the_same(settings, &containers, &place)?;
+    if containers.is_empty() {
+        println!("Nothing is installed.");
+        return Ok(());
+    }
+    let _lock = place.lock()?;
+    for name in in_reverse(containers.keys()) {
+        docker.stop(name)?;
+        println!("  {name:<14} stopped");
+    }
+    println!("\nIt stays so, also after a restart of the machine, until `trainset up`.");
+    Ok(())
+}
+
+/// The components, from the last that starts to the first.
+fn in_reverse<'a>(names: impl Iterator<Item = &'a String>) -> Vec<&'a str> {
+    let at = |name: &str| COMPONENTS.iter().position(|(known, _)| *known == name);
+    let mut names: Vec<&str> = names.map(String::as_str).collect();
+    names.sort_by_key(|name| std::cmp::Reverse(at(name)));
+    names
+}
+
+/// Removes what trainset made, at `file` too. The data only if its owner types the name of the installation.
+pub fn remove(
+    settings: &Settings,
+    file: &Path,
+    with_data: bool,
+    ask: Ask<'_>,
+) -> Result<(), String> {
+    let docker = Docker::new(project(&settings.name))?;
+    let place = Place::new(settings);
+    let containers = docker.containers()?;
+    is_the_same(settings, &containers, &place)?;
+    let is_there = settings.folder.exists();
+    let _lock = is_there.then(|| place.lock()).transpose()?;
+    if with_data {
+        let question = format!(
+            "This deletes everything that the components store in {}, and their keys. Nothing brings it back.\n\
+             Type the name of the installation, {}, to go on: ",
+            settings.folder.display(),
+            settings.name
+        );
+        match ask(&question) {
+            None => return Err("data is only removed if someone types the installation's name, and there is no terminal".into()),
+            Some(typed) if typed != settings.name => {
+                return Err("That is not its name, so nothing was removed.".into())
+            }
+            Some(_) => {}
+        }
+    }
+    for name in in_reverse(containers.keys()) {
+        docker.remove(name)?;
+        println!("  {name:<14} removed");
+    }
+    docker.remove_rest()?;
+    if with_data {
+        // One by one, as the folder could have something else in it.
+        for (component, _) in COMPONENTS {
+            let data = place.data(component);
+            if let Ok(target) = fs::read_link(&data) {
+                println!(
+                    "  {} was a link; what it led to is still there: {}",
+                    data.display(),
+                    target.display()
+                );
+            }
+            delete(&data)?;
+        }
+        let _ = fs::remove_dir(settings.folder.join("data"));
+    }
+    for made in [
+        place.generated(),
+        place.next(),
+        settings.folder.join("lock"),
+    ] {
+        delete(&made)?;
+    }
+    // These go only if nothing is left in them.
+    let _ = fs::remove_dir(&settings.folder);
+    // Settings that someone wrote are worth as much as the data.
+    let is_written = files::read(file)?.is_some_and(|text| text != TEMPLATE);
+    if with_data || !is_written {
+        delete(file)?;
+        let _ = fs::remove_dir(ETC);
+    }
+    println!();
+    if settings.folder.exists() {
+        let what = if with_data {
+            "Something that is not trainset's"
+        } else {
+            "The data"
+        };
+        println!("{what} is still in {}.", settings.folder.display());
+    }
+    if file.exists() {
+        println!("Your settings are still in {}.", file.display());
+    }
+    if !file.exists() {
+        for path in beside(settings)? {
+            println!(
+                "{} is still there; trainset did not make it.",
+                path.display()
+            );
+        }
+    }
+    println!("Docker, the images it fetched, and your key are still there, too.");
+    Ok(())
+}
+
+/// What someone put next to the settings, or named in them, such as files with secrets.
+fn beside(settings: &Settings) -> Result<BTreeSet<PathBuf>, String> {
+    let named = settings.components.iter();
+    let named = named.filter_map(|component| component.env_file.clone());
+    let mut found: BTreeSet<_> = named.filter(|path| path.exists()).collect();
+    if Path::new(ETC).exists() {
+        let wrong = |problem| files::at(Path::new(ETC), &problem);
+        for entry in fs::read_dir(ETC).map_err(wrong)? {
+            found.insert(entry.map_err(wrong)?.path());
+        }
+    }
+    Ok(found)
+}
+
+/// Deletes a file or a folder. Of a link, only the link.
+fn delete(path: &Path) -> Result<(), String> {
+    let deleted = match fs::symlink_metadata(path) {
+        Ok(about) if about.is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+        Err(problem) => Err(problem),
+    };
+    match deleted {
+        Err(problem) if problem.kind() != ErrorKind::NotFound => Err(files::at(path, &problem)),
+        _ => Ok(()),
+    }
+}

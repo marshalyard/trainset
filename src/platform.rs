@@ -4,7 +4,7 @@ use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use telegraph::identity::{Identity, Key};
+use telegraph::identity::{Identity, Key, SHORT, SIGN_IN};
 
 use crate::config::{Settings, COMPONENTS};
 use crate::files::{self, folder, Owner};
@@ -58,6 +58,10 @@ impl Me {
         })
     }
 
+    pub fn is_root(&self) -> bool {
+        self.is_root
+    }
+
     pub fn operator_key(&self) -> PathBuf {
         self.home.join(".config/marshalyard/operator.key")
     }
@@ -77,6 +81,16 @@ pub fn home_of(accounts: &str, user: u32) -> Option<PathBuf> {
             .then(|| fields.get(5).map(PathBuf::from))
             .flatten()
     })
+}
+
+/// The owner, as it is known here. No key is made.
+fn known_owner(me: &Me) -> Result<Identity, String> {
+    let path = me.operator_key();
+    if !path.exists() {
+        let path = path.display();
+        return Err(format!("there is no key at {path}; `trainset up` makes it"));
+    }
+    owner(me)
 }
 
 /// The folder of an installation.
@@ -100,7 +114,7 @@ impl Place {
         self.folder.join("next")
     }
 
-    fn data(&self, component: &str) -> PathBuf {
+    pub fn data(&self, component: &str) -> PathBuf {
         self.folder.join("data").join(component)
     }
 
@@ -178,6 +192,20 @@ pub fn owner(me: &Me) -> Result<Identity, String> {
         name: OWNER.parse()?,
         key: Arc::new(make(&path, me.person)?),
     })
+}
+
+/// A token of the owner for one component: an hour for goodshed, where one signs in, and else for one request.
+pub fn token(me: &Me, component: &str) -> Result<String, String> {
+    if !COMPONENTS.iter().any(|(name, _)| *name == component) {
+        return Err(format!("there is no component {component}"));
+    }
+    let owner = known_owner(me)?;
+    let valid = match component {
+        "goodshed" => SIGN_IN,
+        _ => SHORT,
+    };
+    let audience = telegraph::guard::component(component)?;
+    Ok(owner.token(&owner.name, &[&audience], valid))
 }
 
 pub const OWNER: &str = "stationmaster::account/owner";

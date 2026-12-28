@@ -101,7 +101,7 @@ fn compare(
 }
 
 /// Refuses what would leave the installation that is there behind, with its data.
-fn is_the_same(
+pub fn is_the_same(
     settings: &Settings,
     containers: &BTreeMap<String, Container>,
     place: &Place,
@@ -300,6 +300,7 @@ impl Up<'_> {
     async fn ready(&self, part: &Part) -> Result<(), String> {
         let ready = self
             .station
+            .web
             .ready(part.name, part.port, self.patience)
             .await;
         ready.map_err(|problem| {
@@ -317,7 +318,7 @@ impl Up<'_> {
     ) -> Result<(), String> {
         if !self.station.knows_owner().await? {
             // The database or the key was lost. An operator can only be added from outside.
-            self.docker.stop(&live.join(COMPOSE), part.name)?;
+            self.docker.stop(part.name)?;
             self.add_owner(live, part)?;
             self.docker.start(&live.join(COMPOSE), part.name)?;
             self.ready(part).await?;

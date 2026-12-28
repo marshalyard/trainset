@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
-# Sets up the platform with the real Docker, runs a function with an event, and restarts Docker. It changes the
-# machine that it runs on, and leaves it so: use one that can be thrown away. Give it the component of roundhouse's
-# example `order-total`. It needs `oras` and `sudo`.
+# Installs trainset and Docker with `install.sh`, runs a function with an event, restarts Docker, and removes it all.
+# It changes the machine that it runs on, and REMOVES THE DOCKER THAT IS THERE: use one that can be thrown away, with
+# Ubuntu, Rust and `sudo`. Give it the folder with the files of a release.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-wasm=$1
-trainset=$PWD/target/release/trainset
+here=$PWD
+release=$(realpath "$1")
 settings=/etc/marshalyard/trainset.yaml
+yard=/var/lib/marshalyard
 work=$(mktemp -d)
+wrong=$(mktemp -d)
 
 fail() {
   echo "FAIL: $1" >&2
@@ -17,12 +19,6 @@ fail() {
   exit 1
 }
 step() { echo; echo "== $1"; }
-# A token of the owner, signed by stationmaster's own command.
-token() {
-  sudo docker run --rm --user "$(id -u):$(id -g)" -v "$HOME/.config/marshalyard/operator.key:/operator.key:ro" \
-    -e STATIONMASTER_ACCOUNT=stationmaster::account/owner -e STATIONMASTER_KEY=/operator.key \
-    "$(sudo docker inspect --format '{{.Config.Image}}' marshalyard-home-stationmaster-1)" token --for "$1"
-}
 # What roundhouse counted since it started.
 calls() {
   curl -s http://127.0.0.1:8090/metrics |
@@ -30,7 +26,7 @@ calls() {
 }
 send() {
   curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/events \
-    -H "Marshalyard-Token: $(token pointsman)" -H 'content-type: application/json' \
+    -H "Marshalyard-Token: $(trainset token --for pointsman)" -H 'content-type: application/json' \
     -H 'ce-specversion: 1.0' -H "ce-id: $1" -H 'ce-source: /shop' -H 'ce-type: order.created' \
     -d '{"items":[{"price":5,"quantity":2}]}'
 }
@@ -41,42 +37,65 @@ answers() {
   done
   fail "the function was called '$(calls)' times and not $1"
 }
+running() { sudo docker ps --quiet --no-trunc | sort; }
+# As someone does who types the command: the script comes from a pipe, and the answers from the terminal.
+piped='curl -fsSL "$TRAINSET_DOWNLOAD/install.sh" | sh'
+not_installed() { [ ! -e /usr/local/bin/trainset ] || fail "$1"; }
 
-step "a plan changes nothing"
-sudo "$trainset" plan
-[ ! -e /var/lib/marshalyard ] || fail "plan made a folder"
+step "a machine without Docker"
+sudo systemctl disable --now docker.service docker.socket containerd.service || true
+sudo apt-get purge --yes -qq '^docker.*' '^moby-.*' containerd.io >/dev/null
+sudo rm -rf /etc/apt/sources.list.d/docker* /usr/libexec/docker /usr/local/lib/docker ~/.docker
+# Whoever uses such a machine for tests is in it already.
+sudo groupdel docker
+hash -r
+if command -v docker; then fail "Docker is still there"; fi
 
-step "the first up"
-time sudo "$trainset" up
+step "a download that is not right installs nothing"
+cp "$release"/* "$wrong"
+for file in "$wrong"/trainset-*.tar.gz; do echo more >>"$file"; done
+python3 -m http.server --bind 127.0.0.1 --directory "$wrong" 8001 2>/dev/null &
+python3 -m http.server --bind 127.0.0.1 --directory "$release" 8000 2>/dev/null &
+servers=$(jobs -p)
+trap 'kill $servers' EXIT
+for _ in $(seq 50); do curl -sf -o /dev/null http://127.0.0.1:8000 http://127.0.0.1:8001 && break; sleep 0.1; done
+if TRAINSET_DOWNLOAD=http://127.0.0.1:8001 sh install.sh 2>"$work/said"; then fail "it took a wrong file"; fi
+grep "checksum .* is wrong" "$work/said"
+not_installed "the checksum was wrong"
+export TRAINSET_DOWNLOAD=http://127.0.0.1:8000
+# A connection that ends too early. The last line is `main`.
+for lines in $(seq "$(($(wc -l <install.sh) - 1))"); do
+  head -n "$lines" install.sh | sh 2>/dev/null || true
+done
+not_installed "half of the script did something"
+
+step "nobody to ask: it says what is missing"
+if setsid --wait sh -c "$piped" >"$work/said" 2>&1; then fail "it went on without Docker"; fi
+cat "$work/said"
+grep -q "As root, these commands install it" "$work/said"
+if command -v docker; then fail "Docker was installed without a yes"; fi
+
+step "a no is a no"
+if tests/type.py "[y/N] " n sh -c "$piped"; then fail "it went on without Docker"; fi
+if command -v docker; then fail "Docker was installed after a no"; fi
+[ ! -e $yard ] || fail "a folder was made"
+
+step "a yes installs Docker and the platform"
+time tests/type.py "[y/N] " y sh -c "$piped"
+[ "$(systemctl is-enabled docker.service)" = enabled ] || fail "Docker does not start with the machine"
+[ -z "$(getent group docker | cut -d: -f4)" ] || fail "someone was added to the group docker"
 [ "$(stat -c %U:%a "$HOME/.config/marshalyard/operator.key")" = "$(id -un):600" ] || fail "the key is not its owner's"
-[ "$(sudo stat -c %u:%a /var/lib/marshalyard/data/goodshed)" = 65532:700 ] || fail "wrong owner of the data"
-[ "$(sudo docker ps --quiet | wc -l)" = 4 ] || fail "not all of them run"
+[ "$(sudo stat -c %u:%a $yard/data/goodshed)" = 65532:700 ] || fail "wrong owner of the data"
+[ "$(running | wc -l)" = 4 ] || fail "not all of them run"
 grep -q "^# name: home" "$settings" || fail "there is no file with the settings"
+[ "$(sudo docker inspect --format '{{.Config.StopTimeout}}' marshalyard-home-pointsman-1)" = 30 ] || fail "too little time to stop"
 
-step "pushing a function"
-token goodshed | oras login --plain-http localhost:8070 -u token --password-stdin
-cp "$wasm" "$work/order-total.wasm"
-(cd "$work" && oras push --plain-http --artifact-type application/wasm localhost:8070/default/order-total:v1 \
-  order-total.wasm:application/wasm) | tee "$work/pushed"
-digest=$(sed -n 's/^Digest: //p' "$work/pushed")
-
-step "running it"
-sudo tee "$settings" <<YAML
-components:
-  roundhouse:
-    config:
-      functions:
-        order-total: { runtime: wasm, component: "goodshed:8070/default/order-total@$digest" }
-  pointsman:
-    config:
-      destinations:
-        order-total: { url: "http://roundhouse:8090/functions/order-total", sign_for: roundhouse }
-      routes: [{ match: { type: "order.*" }, to: [order-total] }]
-YAML
-sudo "$trainset" plan
-time sudo "$trainset" up
-[ "$(send 1)" = 202 ] || fail "the event was not accepted"
-answers 1
+step "the first function"
+(cd "$work" && bash -euxo pipefail "$here/tests/first-function.sh" | tee said)
+grep -q '{"total":10}' "$work/said" || fail "the function did not answer"
+grep -q "202 Accepted" "$work/said" || fail "the event was not accepted"
+answers 2
+sudo trainset status
 
 step "nobody else can reach it"
 open=$(sudo ss -Hltn | awk '{print $4}' | grep -E ':(8060|8070|8080|8090)$' | grep -v '^127\.0\.0\.1:' || true)
@@ -84,17 +103,17 @@ open=$(sudo ss -Hltn | awk '{print $4}' | grep -E ':(8060|8070|8080|8090)$' | gr
 code=$(curl -s -o /dev/null -w '%{http_code}' -d '{}' http://127.0.0.1:8080/events)
 [ "$code" = 401 ] || fail "an event without a token got $code"
 
-step "a second up changes nothing"
-before=$(sudo docker ps --quiet --no-trunc | sort)
-sudo "$trainset" plan | grep -q "Everything is as the file says" || fail "there is something to change"
-sudo "$trainset" up
-[ "$(sudo docker ps --quiet --no-trunc | sort)" = "$before" ] || fail "something was started again"
+step "installing it again changes nothing"
+before=$(running)
+sudo trainset plan | grep -q "Everything is as the file says" || fail "there is something to change"
+setsid --wait sh -c "$piped"
+[ "$(running)" = "$before" ] || fail "something was started again"
 
 step "a mistake changes nothing"
 sudo cp "$settings" "$work/good.yaml"
 sudo sed -i 's/runtime: wasm/runtime: wasp/' "$settings"
-if sudo "$trainset" up; then fail "it took a mistake"; fi
-[ "$(sudo docker ps --quiet --no-trunc | sort)" = "$before" ] || fail "something was started again"
+if sudo trainset up; then fail "it took a mistake"; fi
+[ "$(running)" = "$before" ] || fail "something was started again"
 sudo cp "$work/good.yaml" "$settings"
 
 step "after Docker is restarted, as after a restart of the machine"
@@ -106,10 +125,49 @@ answers 1
 
 step "a component that is gone is put back"
 sudo docker rm --force marshalyard-home-goodshed-1
-sudo "$trainset" up
-[ "$(sudo docker ps --quiet | wc -l)" = 4 ] || fail "not all of them run"
+if sudo trainset status; then fail "status did not notice"; fi
+sudo trainset up
+[ "$(running | wc -l)" = 4 ] || fail "not all of them run"
 
 step "memory at rest"
 sudo docker stats --no-stream --format '{{.Name}} {{.MemUsage}}'
 ps -C dockerd,containerd,containerd-shim-runc-v2,docker-proxy -o comm=,rss= | awk '{a[$1]+=$2} END {for (n in a) print n, int(a[n]/1024) " MiB"}'
+
+step "down lasts, and up starts it again"
+sudo trainset down
+[ -z "$(running)" ] || fail "something still runs"
+sudo systemctl restart docker
+sleep 3
+[ -z "$(running)" ] || fail "something was started by Docker"
+sudo trainset up
+answers 0
+[ "$(send 3)" = 202 ] || fail "the event was not accepted"
+answers 1
+
+step "remove keeps the data and what others made"
+sudo docker run --detach --name neighbour --volume beside:/data ghcr.io/oras-project/oras:v1.5.0 serve >/dev/null 2>&1 || true
+sudo trainset down
+keys=$(sudo sh -c "cd $yard/data && sha256sum */*.key")
+sudo trainset remove
+[ -z "$(sudo docker ps --all --quiet --filter label=com.docker.compose.project=marshalyard-home)" ] || fail "containers are left"
+[ -z "$(sudo docker network ls --quiet --filter name=marshalyard)" ] || fail "the network is left"
+[ -n "$(sudo docker ps --all --quiet --filter name=neighbour)" ] || fail "it removed another container"
+sudo docker volume inspect beside >/dev/null || fail "it removed a volume"
+[ "$(sudo sh -c "cd $yard/data && sha256sum */*.key")" = "$keys" ] || fail "the keys are not as they were"
+[ -e "$settings" ] || fail "the settings were removed, though someone wrote them"
+sudo trainset up
+[ "$(send 4)" = 202 ] || fail "the event was not accepted after it came back"
+answers 1
+
+step "the data goes only with its name"
+if setsid --wait sudo trainset remove --data; then fail "it asked nobody"; fi
+if tests/type.py "to go on: " yes sudo trainset remove --data; then fail "it took another name"; fi
+[ "$(running | wc -l)" = 4 ] || fail "something was stopped"
+echo WORD=hush | sudo tee /etc/marshalyard/own.env >/dev/null
+tests/type.py "to go on: " home sudo trainset remove --data | tee "$work/said"
+[ ! -e $yard ] && [ "$(ls /etc/marshalyard)" = own.env ] || fail "it left too much, or too little"
+grep "/etc/marshalyard/own.env is still there" "$work/said"
+[ -e "$HOME/.config/marshalyard/operator.key" ] || fail "the key of its owner is gone"
+sudo docker volume inspect beside >/dev/null || fail "it removed a volume"
+
 echo; echo "ok"

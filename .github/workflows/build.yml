@@ -1,0 +1,71 @@
+name: Build
+
+# The files of a release: a program for each architecture that needs nothing else, their checksums, and `install.sh`.
+# CI tests what this makes, and the release publishes it.
+on:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  program:
+    name: Program (${{ matrix.arch }})
+    strategy:
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-latest }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    env:
+      VERSION: ${{ inputs.version }}
+      TARGET: ${{ matrix.arch }}-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ env.TARGET }}
+      - run: sudo apt-get update && sudo apt-get install --yes musl-tools
+      - name: Build
+        # The git tag is the version (ADR 8); Cargo.toml and Cargo.lock hold a placeholder.
+        run: |
+          sed -i "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
+          sed -i "/^name = \"trainset\"\$/{n;s/.*/version = \"$VERSION\"/}" Cargo.lock
+          cargo build --release --locked --target "$TARGET"
+          name=trainset-$VERSION-${{ matrix.arch }}-linux
+          mkdir -p dist "$name"
+          cp "target/$TARGET/release/trainset" LICENSE-MIT LICENSE-APACHE README.md "$name/"
+          tar -czf "dist/$name.tar.gz" "$name"
+          [ "$("$name/trainset" --version)" = "trainset $VERSION" ]
+          # It has to run on any Linux, whatever its libraries.
+          file "$name/trainset" | grep -E 'statically linked|static-pie linked'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: program-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  files:
+    name: Checksums
+    needs: program
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: install.sh
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: program-*
+          path: release
+          merge-multiple: true
+      - run: cp install.sh release/ && cd release && sha256sum trainset-*.tar.gz | tee SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: release/*
+          if-no-files-found: error

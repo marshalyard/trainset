@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use http::{Method, Request, StatusCode};
+use http::{HeaderMap, Method, Request, StatusCode};
 use http_body_util::{BodyExt, Full, Limited};
 use serde_json::{json, Value};
 use telegraph::client::{describe, http, Http};
@@ -15,27 +15,23 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 const MOST: usize = 4 << 20;
 const BETWEEN: Duration = Duration::from_millis(100);
 
-pub struct Station {
+/// Asks a component what everyone may know.
+pub struct Web {
     http: Http,
+}
+
+pub struct Station {
+    pub web: Web,
     owner: Identity,
     audience: Name,
     /// Of stationmaster.
     port: u16,
 }
 
-impl Station {
-    pub fn new(owner: Identity, port: u16) -> Result<Self, String> {
+impl Web {
+    pub fn new() -> Result<Self, String> {
         let (http, _) = http(false).map_err(|problem| problem.to_string())?;
-        Ok(Self {
-            http,
-            owner,
-            audience: component("stationmaster")?,
-            port,
-        })
-    }
-
-    pub fn owner_key(&self) -> String {
-        self.owner.key.public().to_string()
+        Ok(Self { http })
     }
 
     async fn send(
@@ -44,16 +40,14 @@ impl Station {
         port: u16,
         path: &str,
         body: Option<&Value>,
-        is_signed: bool,
+        headers: HeaderMap,
     ) -> Result<(StatusCode, String), String> {
         let body = body.map(Value::to_string).unwrap_or_default();
         let mut request = Request::new(Full::new(Bytes::from(body)));
         *request.method_mut() = method;
         let address = format!("http://127.0.0.1:{port}{path}").parse();
         *request.uri_mut() = address.map_err(|_| "not an address")?;
-        if is_signed {
-            *request.headers_mut() = self.owner.headers(&self.audience);
-        }
+        *request.headers_mut() = headers;
         let answer = async {
             let answer = self.http.request(request).await.map_err(|p| describe(&p))?;
             let status = answer.status();
@@ -66,7 +60,8 @@ impl Station {
     }
 
     async fn get(&self, port: u16, path: &str) -> Result<(StatusCode, String), String> {
-        self.send(Method::GET, port, path, None, false).await
+        self.send(Method::GET, port, path, None, HeaderMap::new())
+            .await
     }
 
     /// Waits until a component serves, and is connected to stationmaster if it should be.
@@ -92,7 +87,7 @@ impl Station {
         }
     }
 
-    async fn is_ready(&self, component: &str, port: u16) -> Result<(), String> {
+    pub async fn is_ready(&self, component: &str, port: u16) -> Result<(), String> {
         let (status, _) = self.get(port, "/readyz").await?;
         if status != StatusCode::OK {
             return Err(format!("it answers {}", status.as_u16()));
@@ -107,11 +102,37 @@ impl Station {
             false => Err("it is not connected to stationmaster".into()),
         }
     }
+}
+
+impl Station {
+    pub fn new(owner: Identity, port: u16) -> Result<Self, String> {
+        Ok(Self {
+            web: Web::new()?,
+            owner,
+            audience: component("stationmaster")?,
+            port,
+        })
+    }
+
+    pub fn owner_key(&self) -> String {
+        self.owner.key.public().to_string()
+    }
+
+    /// Asks stationmaster as the owner.
+    async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<(StatusCode, String), String> {
+        let headers = self.owner.headers(&self.audience);
+        self.web.send(method, self.port, path, body, headers).await
+    }
 
     /// Whether stationmaster knows the owner by this key.
     pub async fn knows_owner(&self) -> Result<bool, String> {
         let path = "/v1/account/owner";
-        let (status, said) = self.send(Method::GET, self.port, path, None, true).await?;
+        let (status, said) = self.send(Method::GET, path, None).await?;
         match status {
             StatusCode::OK => Ok(true),
             StatusCode::UNAUTHORIZED => Ok(false),
@@ -121,7 +142,7 @@ impl Station {
 
     /// Makes something, or changes it if its `fields` are others. Says whether it did.
     async fn set(&self, path: &str, fields: Value) -> Result<bool, String> {
-        let (status, said) = self.send(Method::GET, self.port, path, None, true).await?;
+        let (status, said) = self.send(Method::GET, path, None).await?;
         if status == StatusCode::OK {
             let there: Value = serde_json::from_str(&said).unwrap_or_default();
             let wanted = fields.as_object().into_iter().flatten();
@@ -132,7 +153,7 @@ impl Station {
                 return Ok(false);
             }
         }
-        let put = self.send(Method::PUT, self.port, path, Some(&fields), true);
+        let put = self.send(Method::PUT, path, Some(&fields));
         let (status, said) = put.await?;
         match status.is_success() {
             true => Ok(true),

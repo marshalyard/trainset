@@ -18,7 +18,7 @@ cargo test
 
 The tests use `tests/fake/docker`, which stands in for Docker and plays the components. With
 `TRAINSET_TEST_GOODSHED=<path>` and the like, the real programs run instead. `tests/end-to-end.sh` uses the real Docker
-and changes the machine it runs on, so run it only on one that can be thrown away. CI does.
+and first removes it, so run it only on a machine that can be thrown away. CI does.
 
 ## Rules
 
@@ -32,6 +32,8 @@ and changes the machine it runs on, so run it only on one that can be thrown awa
 - `set.yaml` names released versions only, which have passed the end-to-end test together.
 - Nothing is reachable from other machines unless its owner says so.
 - An `up` can be cut off anywhere, and the next one has to finish it. A test does that after each call of `docker`.
+- `tests/first-function.sh` has the commands of the page `first-function` in docs. Change both together.
+- `install.sh` stays short enough to read before running it. Whatever is hard to do well in a script is in the program.
 - Code that another component needs too goes into telegraph, and is not copied.
 - Stay in scope: "Not goals" in the design. Ask before adding a dependency.
 - No AI attribution lines in commits or pull requests.

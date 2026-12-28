@@ -122,44 +122,62 @@ impl Docker {
         self.compose(file, &up).map(drop)
     }
 
-    pub fn stop(&self, file: &Path, component: &str) -> Result<(), String> {
-        self.compose(file, &["stop", component]).map(drop)
+    /// Gives a component the time that its compose file says.
+    pub fn stop(&self, component: &str) -> Result<(), String> {
+        for id in self.ids(component)?.lines() {
+            docker(&["stop", id])?;
+        }
+        Ok(())
+    }
+
+    fn ids(&self, component: &str) -> Result<String, String> {
+        // By project, as the file may not have it any more.
+        let service = format!("label=com.docker.compose.service={component}");
+        let project = format!("label=com.docker.compose.project={}", self.project);
+        docker(&[
+            "ps", "--all", "--quiet", "--filter", &project, "--filter", &service,
+        ])
     }
 
     /// Stops a component and removes its container. Its data is not in there.
     pub fn remove(&self, component: &str) -> Result<(), String> {
-        // By project, as the file may not have it any more.
-        let service = format!("label=com.docker.compose.service={component}");
-        let project = format!("label=com.docker.compose.project={}", self.project);
-        let list = [
-            "ps", "--all", "--quiet", "--filter", &project, "--filter", &service,
-        ];
-        for id in docker(&list)?.lines() {
-            docker(&["stop", id])?;
+        self.stop(component)?;
+        for id in self.ids(component)?.lines() {
             docker(&["rm", id])?;
+        }
+        Ok(())
+    }
+
+    /// Removes what Compose made besides the components: the network, and a single command that was cut off.
+    pub fn remove_rest(&self) -> Result<(), String> {
+        let project = format!("label=com.docker.compose.project={}", self.project);
+        for id in docker(&["ps", "--all", "--quiet", "--filter", &project])?.lines() {
+            docker(&["rm", "--force", id])?;
+        }
+        for id in docker(&["network", "ls", "--quiet", "--filter", &project])?.lines() {
+            docker(&["network", "rm", id])?;
         }
         Ok(())
     }
 
     /// The last lines that a component wrote.
     pub fn log(&self, component: &str) -> String {
-        let service = format!("label=com.docker.compose.service={component}");
-        let project = format!("label=com.docker.compose.project={}", self.project);
-        let list = [
-            "ps", "--all", "--quiet", "--filter", &project, "--filter", &service,
-        ];
-        let Some(id) = docker(&list)
-            .ok()
-            .and_then(|ids| ids.lines().next().map(String::from))
-        else {
+        let ids = self.ids(component).unwrap_or_default();
+        let Some(id) = ids.lines().next() else {
             return String::new();
         };
         let output = Command::new("docker")
-            .args(["logs", "--tail", "20", &id])
+            .args(["logs", "--tail", "20", id])
             .output();
         let output = output.map(|output| [output.stdout, output.stderr].concat());
         String::from_utf8_lossy(&output.unwrap_or_default()).into_owned()
     }
+}
+
+/// Whether the command is there at all.
+pub fn is_there() -> bool {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path).any(|folder| folder.join("docker").is_file())
 }
 
 /// Whether Docker starts with the machine. Some systems start it only when someone uses it, and until

@@ -4,6 +4,8 @@ pub mod config;
 pub mod docker;
 pub mod files;
 pub mod generate;
+pub mod install;
+pub mod manage;
 pub mod platform;
 pub mod station;
 pub mod up;
