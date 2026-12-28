@@ -2,7 +2,7 @@
 # The commands of https://marshalyard.github.io/docs/first-function.html, which must stay the same in both.
 # `tests/end-to-end.sh` runs them.
 
-git clone --quiet --depth 1 --branch v0.9.0 https://github.com/marshalyard/roundhouse
+git clone --quiet --depth 1 --branch v0.11.0 https://github.com/marshalyard/roundhouse
 cd roundhouse/examples/order-total
 rustup target add wasm32-wasip2
 cargo build --release --target wasm32-wasip2
