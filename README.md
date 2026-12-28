@@ -21,8 +21,9 @@ trainset up`. To do without it, download the program from the [releases](https:/
 and do the same by hand. Then [run a first function](https://marshalyard.github.io/docs/first-function.html).
 
 `up` makes the keys, connects [stationmaster](https://github.com/marshalyard/stationmaster),
-[goodshed](https://github.com/marshalyard/goodshed), [roundhouse](https://github.com/marshalyard/roundhouse) and
-[pointsman](https://github.com/marshalyard/pointsman) with each other, and waits until each is ready.
+[goodshed](https://github.com/marshalyard/goodshed), [signalbox](https://github.com/marshalyard/signalbox),
+[roundhouse](https://github.com/marshalyard/roundhouse) and [pointsman](https://github.com/marshalyard/pointsman)
+with each other, and waits until each is ready.
 
 | Command | |
 |---|---|
@@ -43,6 +44,36 @@ from Arch or Ubuntu. You see the commands first. They are those of
 shows them. It adds nobody to the group `docker`, as that is [the same as giving them root](https://docs.docker.com/engine/security/).
 `remove` leaves Docker.
 
+## Declare functions
+
+A function whose code is in goodshed can be declared with `yard`, without touching `trainset.yaml`. `yard` is in the
+image of signalbox:
+
+```sh
+yard() {
+  sudo docker run --rm --network host --user "$(id -u):$(id -g)" -v "$PWD:/work:ro" -w /work \
+    -v "$HOME/.config/marshalyard/operator.key:/key:ro" -e STATIONMASTER_KEY=/key \
+    -e STATIONMASTER_ACCOUNT=stationmaster::account/owner \
+    --entrypoint /usr/local/bin/yard ghcr.io/marshalyard/signalbox:0.1.0 "$@"
+}
+yard apply -f resize.yaml
+yard get function
+```
+
+```yaml
+kind: Function
+tenant: default
+name: resize
+runtime: wasm
+code: resize@sha256:4b1d…      # pushed to localhost:8070/default/resize
+```
+
+- **One place for functions.** If `components.roundhouse.config` has `functions` or `tenants`, roundhouse runs those
+  and none of `yard`'s, and `up` says so. To move over, declare them with `yard` and take them out of the file.
+- **A variable** that a function names as `${API_KEY}` in tenant `shop` is `TENANT_SHOP__API_KEY` in the `env_file` of
+  roundhouse.
+- Events still find a function through `pointsman.config` of the file.
+
 ## The file
 
 `/etc/marshalyard/trainset.yaml` is made by the first `up`, with everything in it as a comment. This is
@@ -57,8 +88,8 @@ components:
 ```
 
 - **Sections are merged** with what trainset sets. Anything else, lists included, replaces it.
-- **Three things are trainset's to decide:** `server.listen`, `storage.path` and `stationmaster`. Use `port` and `folder`
-  instead. Of `stationmaster`, only `max_age` can be set.
+- **Some things are trainset's to decide:** `server.listen`, `storage.path`, `stationmaster` and `signalbox` of
+  roundhouse. Use `port` and `folder` instead. Of `stationmaster`, only `max_age` can be set.
 - **Secrets** go in an `env_file` that nobody else can read, and `config` names them as `${NAME}`.
 - **`enabled: false`** leaves a component out. Its data stays.
 
@@ -88,8 +119,8 @@ checked just before it starts. Then only the components that differ are restarte
 
 - **The newest 5 are kept,** or as many as `backup: { keep: … }` says. Files that trainset did not name stay.
 - **A backup holds private keys** and is not encrypted. Only root can read it. It is on the same disk, so copy it elsewhere.
-- **In it** are `trainset.yaml` and what stationmaster, goodshed and pointsman store, with all components' keys. Your own key and
-  each `env_file` are not. roundhouse fetches and compiles its functions again.
+- **In it** are `trainset.yaml` and what stationmaster, goodshed, signalbox and pointsman store, with all components' keys.
+  Your own key and each `env_file` are not. roundhouse fetches and compiles its functions again.
 - **A restore replaces nothing.** To go back, make another backup, `trainset remove --data`, and restore the older one. It
   refuses a backup that newer components wrote.
 - **Events can arrive twice:** what was delivered after the backup is delivered again after a restore.

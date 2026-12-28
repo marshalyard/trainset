@@ -56,7 +56,10 @@ fn what_was_removed_comes_back() {
     ];
     let before = kept.map(read);
 
-    assert_eq!(machine.restarted(|| drop(backup(&machine))).len(), 4);
+    assert_eq!(
+        machine.restarted(|| drop(backup(&machine))).len(),
+        ALL.len()
+    );
     let file = backups(&machine).pop().unwrap();
     // It holds private keys.
     assert_eq!(
@@ -76,7 +79,7 @@ fn what_was_removed_comes_back() {
 
     let said = restore(&machine, &file);
     assert!(said.ok, "{}", said.text);
-    assert_eq!(machine.processes().len(), 4);
+    assert_eq!(machine.processes().len(), ALL.len());
     assert_eq!(kept.map(read), before);
     assert!(!compiled.exists() && !push.join("later").exists());
     for name in ALL {
@@ -129,7 +132,7 @@ fn a_restore_replaces_nothing() {
         "{}",
         said.text
     );
-    assert_eq!(machine.processes().len(), 4);
+    assert_eq!(machine.processes().len(), ALL.len());
     assert!(machine.alone(&["remove"]).ok);
     let said = restore(&machine, &file);
     assert!(
@@ -185,7 +188,7 @@ fn a_copy_that_fails_leaves_everything_running() {
     command.env("PATH", format!("{}:{old}", bin.display()));
     let said = Said::from(command.output().unwrap());
     assert!(!said.ok && said.text.contains("no space"), "{}", said.text);
-    assert_eq!(machine.processes().len(), 4);
+    assert_eq!(machine.processes().len(), ALL.len());
     let is_backup = |path: &PathBuf| path.extension().is_some_and(|end| end == "tar");
     assert!(!backups(&machine).iter().any(is_backup));
 }
@@ -211,7 +214,7 @@ fn a_backup_that_was_cut_off_anywhere_is_no_backup() {
         fs::remove_file(kill).unwrap();
         assert!(!backups(&machine).iter().any(|path| path.is_file()));
         machine.up();
-        assert_eq!(machine.processes().len(), 4, "after {call}");
+        assert_eq!(machine.processes().len(), ALL.len(), "after {call}");
     }
     backup(&machine);
 }

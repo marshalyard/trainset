@@ -3,7 +3,7 @@
 use serde_json::{json, Value};
 use trainset::config::{load, COMPONENTS, TEMPLATE};
 use trainset::files::Owner;
-use trainset::generate::{differences, generate, set, Generated};
+use trainset::generate::{differences, generate, set, Generated, Keys};
 use trainset::platform::home_of;
 
 /// Others than the tested ones.
@@ -18,7 +18,14 @@ fn refused(text: &str, reasons: &[&str]) {
 }
 
 fn made(text: &str) -> Generated {
-    generate(&load(text).unwrap(), "ab12", Owner(65532, 65532)).unwrap()
+    generate(&load(text).unwrap(), &keys(), Owner(65532, 65532)).unwrap()
+}
+
+fn keys() -> Keys {
+    Keys {
+        stationmaster: "ab12".into(),
+        signalbox: "cd34".into(),
+    }
 }
 
 fn config(made: &Generated, name: &str) -> Value {
@@ -48,9 +55,9 @@ fn the_examples_in_the_template_work() {
     let text: Vec<&str> = text.map(|line| line.strip_prefix("# ").unwrap()).collect();
     let settings = load(&text.join("\n")).unwrap();
     assert_eq!(settings.components[1].memory, Some(1 << 30));
-    let functions = &settings.components[2].config["functions"];
+    let functions = &settings.components[3].config["functions"];
     assert_eq!(functions["resize"]["runtime"], "wasm");
-    assert!(settings.components[3].config["routes"].is_array());
+    assert!(settings.components[4].config["routes"].is_array());
 }
 
 #[test]
@@ -152,9 +159,51 @@ fn how_old_the_policies_may_be_can_be_set() {
 fn an_empty_platform_says_that_it_is_empty() {
     let made = made("");
     assert!(made.warnings.is_empty());
-    assert_eq!(config(&made, "roundhouse")["functions"], json!({}));
     assert_eq!(config(&made, "pointsman")["destinations"], json!({}));
     assert_eq!(config(&made, "pointsman")["routes"], json!([]));
+}
+
+#[test]
+fn roundhouse_takes_its_functions_from_signalbox_or_from_the_file() {
+    let told = made("");
+    let roundhouse = config(&told, "roundhouse");
+    let there = json!({"url": "http://signalbox:8050", "public_key": "cd34"});
+    assert_eq!(roundhouse["signalbox"], there);
+    // It refuses both at once.
+    assert!(roundhouse["functions"].is_null());
+    assert_eq!(
+        config(&told, "signalbox")["stationmaster"]["public_key"],
+        "ab12"
+    );
+
+    // Those that someone wrote go on running, also after an upgrade.
+    for written in [
+        "functions: {}",
+        "functions: { f: { runtime: wasm } }",
+        "tenants: { shop: { functions: {} } }",
+    ] {
+        let made = made(&format!(
+            "{{ components: {{ roundhouse: {{ config: {{ {written} }} }} }} }}"
+        ));
+        let roundhouse = config(&made, "roundhouse");
+        assert!(roundhouse["signalbox"].is_null(), "{written}");
+        assert!(roundhouse["functions"].is_object(), "{written}");
+        let warnings = made.warnings.join("\n");
+        assert!(
+            warnings.contains("declared with yard do not run"),
+            "{written}"
+        );
+    }
+
+    let without = made("{ components: { signalbox: { enabled: false } } }");
+    let roundhouse = config(&without, "roundhouse");
+    assert!(roundhouse["signalbox"].is_null());
+    assert_eq!(roundhouse["functions"], json!({}));
+    assert!(without.warnings.is_empty());
+    refused(
+        "{ components: { roundhouse: { config: { signalbox: { url: 'http://a' } } } } }",
+        &["roundhouse.config.signalbox: trainset decides this"],
+    );
 }
 
 #[test]
@@ -192,14 +241,14 @@ fn tested_versions_are_named_by_digest_and_others_come_with_a_warning() {
         tested.version, tested.digest
     );
     assert_eq!(made.parts[1].image, image);
-    assert_eq!(made.parts[2].image, "ghcr.io/marshalyard/roundhouse:1.0.0");
+    assert_eq!(made.parts[3].image, "ghcr.io/marshalyard/roundhouse:1.0.0");
     assert_eq!(made.warnings.len(), 2, "{:?}", made.warnings);
     // Naming the tested one changes nothing.
     let same = load(&format!(
         "{{ components: {{ goodshed: {{ version: {} }}, {VERSIONS} }} }}",
         tested.version
     ));
-    let same = generate(&same.unwrap(), "ab12", Owner(65532, 65532)).unwrap();
+    let same = generate(&same.unwrap(), &keys(), Owner(65532, 65532)).unwrap();
     assert_eq!(same.compose, made.compose);
 }
 

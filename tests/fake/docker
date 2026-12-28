@@ -10,7 +10,7 @@ import json, os, signal, subprocess, sys, time
 from pathlib import Path
 
 HOME = Path(os.environ["FAKE_DOCKER"])
-USUAL = {"stationmaster": 8060, "goodshed": 8070, "roundhouse": 8090, "pointsman": 8080}
+USUAL = {"stationmaster": 8060, "goodshed": 8070, "signalbox": 8050, "roundhouse": 8090, "pointsman": 8080}
 
 
 def fail(text):
@@ -179,7 +179,8 @@ def check(name, path):
     config = json.loads(Path(path).read_text())
     if "nonsense" in config:
         fail("unknown field `nonsense`")
-    for needed in {"roundhouse": ["functions"], "pointsman": ["destinations", "routes"]}.get(name, []):
+    functions = [] if "signalbox" in config else ["functions"]
+    for needed in {"roundhouse": functions, "pointsman": ["destinations", "routes"]}.get(name, []):
         if config.get(needed) is None:
             fail(f"{needed}: is missing")
     if config.get("functions"):

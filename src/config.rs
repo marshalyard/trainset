@@ -8,9 +8,10 @@ use serde_json::{Map, Value};
 use telegraph::config::{parse, size, Check, Errors};
 
 /// Each component with its port, in the order in which they start.
-pub const COMPONENTS: [(&str, u16); 4] = [
+pub const COMPONENTS: [(&str, u16); 5] = [
     ("stationmaster", 8060),
     ("goodshed", 8070),
+    ("signalbox", 8050),
     ("roundhouse", 8090),
     ("pointsman", 8080),
 ];
@@ -165,6 +166,10 @@ fn component(
         }
     };
     decided_here(check, at, &config);
+    if name == "roundhouse" && config.contains_key("signalbox") {
+        let problem = "trainset decides this, as it connects the components";
+        check.fail(&format!("{at}.config.signalbox"), problem);
+    }
     Component {
         name,
         version: raw.version,

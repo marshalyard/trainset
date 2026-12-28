@@ -8,6 +8,7 @@ use telegraph::identity::{Identity, Key, SHORT, SIGN_IN};
 
 use crate::config::{Settings, COMPONENTS};
 use crate::files::{self, folder, Owner};
+use crate::generate::Keys;
 
 /// The images' own user.
 const CONTAINERS: Owner = Owner(65532, 65532);
@@ -155,6 +156,14 @@ impl Place {
             Ok(true) => open(&path).map(|key| Some(key.public().to_string())),
             Err(problem) => Err(files::at(&path, &problem)),
         }
+    }
+
+    /// The keys that components are told, as far as they are there.
+    pub fn told_keys(&self) -> Result<Keys, String> {
+        Ok(Keys {
+            stationmaster: self.public_key("stationmaster")?.unwrap_or_default(),
+            signalbox: self.public_key("signalbox")?.unwrap_or_default(),
+        })
     }
 
     /// Makes the key of every component, and the folder that it is in, unless they are there.

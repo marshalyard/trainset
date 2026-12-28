@@ -132,8 +132,7 @@ pub fn plan(settings: &Settings, me: &Me) -> Result<(Plan, Vec<String>), String>
     let containers = docker.containers()?;
     is_the_same(settings, &containers, &place)?;
     // Without a key, there is nothing yet that could differ.
-    let key = place.public_key("stationmaster")?.unwrap_or_default();
-    let generated = generate(settings, &key, me.containers)?;
+    let generated = generate(settings, &place.told_keys()?, me.containers)?;
     let plan = compare(&generated, &containers, &place)?;
     Ok((plan, generated.warnings))
 }
@@ -153,8 +152,7 @@ pub async fn up(settings: &Settings, me: &Me, patience: Duration) -> Result<(), 
     is_the_same(settings, &containers, &place)?;
     place.make_keys(me)?;
     let owner = owner(me)?;
-    let key = place.public_key("stationmaster")?.unwrap_or_default();
-    let generated = generate(settings, &key, me.containers)?;
+    let generated = generate(settings, &place.told_keys()?, me.containers)?;
     for warning in &generated.warnings {
         eprintln!("warning: {warning}");
     }

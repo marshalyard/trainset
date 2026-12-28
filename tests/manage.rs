@@ -7,7 +7,7 @@ use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::Path;
 use std::process::Command;
 
-use common::Machine;
+use common::{Machine, ALL};
 
 /// Every file below a folder, with what it holds.
 fn all(folder: &Path) -> Vec<(String, Vec<u8>)> {
@@ -27,18 +27,18 @@ fn all(folder: &Path) -> Vec<(String, Vec<u8>)> {
 fn status_tells_how_each_component_is() {
     let machine = Machine::new();
     let said = machine.run("status");
-    assert!(!said.ok && said.text.matches("not installed").count() == 4);
+    assert!(!said.ok && said.text.matches("not installed").count() == ALL.len());
     assert!(!machine.path("yard").exists() && !machine.path("home/.config").exists());
 
     machine.up();
     let said = machine.run("status");
-    assert!(said.ok && said.text.matches("  ready").count() == 4);
+    assert!(said.ok && said.text.matches("  ready").count() == ALL.len());
     assert!(said.text.contains("KiB") && !said.text.contains("trainset plan"));
 
     machine.is("strangers", true);
     let said = machine.run("status");
     let problem = "not ready: it is not connected to stationmaster";
-    assert!(!said.ok && said.text.matches(problem).count() == 3);
+    assert!(!said.ok && said.text.matches(problem).count() == ALL.len() - 1);
     machine.is("strangers", false);
 
     machine.kill("goodshed");
@@ -65,12 +65,18 @@ fn down_stops_everything_until_the_next_up() {
         .collect();
     assert_eq!(
         stopped,
-        ["pointsman", "roundhouse", "goodshed", "stationmaster"]
+        [
+            "pointsman",
+            "roundhouse",
+            "signalbox",
+            "goodshed",
+            "stationmaster"
+        ]
     );
     assert_eq!(data, all(&machine.path("yard/data")));
     assert!(machine.run("down").ok);
     machine.up();
-    assert_eq!(machine.processes().len(), 4);
+    assert_eq!(machine.processes().len(), ALL.len());
 }
 
 /// Another installation, whose container must not be touched.
@@ -91,14 +97,14 @@ fn remove_keeps_the_data_and_all_that_is_not_its_own() {
     let other = neighbour(&machine);
     let beside = all(&other.path("yard"));
     machine.up();
-    assert_eq!(machine.containers().len(), 8);
+    assert_eq!(machine.containers().len(), 2 * ALL.len());
     let data = all(&machine.path("yard/data"));
     let said = machine.alone(&["remove"]);
     assert!(said.ok, "{}", said.text);
     assert!(said.text.contains("The data is still in"));
     let left = machine.containers();
-    assert!(left.len() == 4 && left.iter().all(|(name, _)| name.contains("-other-")));
-    assert_eq!(machine.processes().len(), 4);
+    assert!(left.len() == ALL.len() && left.iter().all(|(name, _)| name.contains("-other-")));
+    assert_eq!(machine.processes().len(), ALL.len());
     let networks = fs::read_to_string(machine.path("docker/networks.json")).unwrap();
     assert_eq!(networks, "[\"marshalyard-other\"]");
     assert_eq!(beside, all(&other.path("yard")));
@@ -139,7 +145,7 @@ fn data_goes_only_if_someone_types_the_name() {
     ] {
         assert!(!said.ok, "{}", said.text);
         assert_eq!(data, all(&machine.path("yard/data")));
-        assert_eq!(machine.processes().len(), 4);
+        assert_eq!(machine.processes().len(), ALL.len());
     }
     let said = machine.typing(&["remove", "--data"], "to go on: ", "home");
     assert!(said.ok, "{}", said.text);

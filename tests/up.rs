@@ -17,7 +17,7 @@ fn one_command_sets_everything_up_and_a_second_changes_nothing() {
         assert!(said.contains(name), "{said}");
     }
     assert!(said.contains("home/.config/marshalyard/operator.key"));
-    assert_eq!(machine.processes().len(), 4);
+    assert_eq!(machine.processes().len(), ALL.len());
 
     let calls = machine.calls();
     let first = |text: &str| calls.iter().position(|call| call.contains(text)).unwrap();
@@ -65,7 +65,7 @@ fn a_plan_changes_nothing() {
     assert!(said.ok, "{}", said.text);
     assert_eq!(
         said.text.matches("install 0.0.1").count(),
-        4,
+        ALL.len(),
         "{}",
         said.text
     );
@@ -146,7 +146,7 @@ fn without_a_network_nothing_stops() {
     });
     assert!(restarted.is_empty());
     machine.is("offline", false);
-    assert_eq!(machine.restarted(|| drop(machine.up())).len(), 4);
+    assert_eq!(machine.restarted(|| drop(machine.up())).len(), ALL.len());
     // Images that are there need no network.
     machine.is("offline", true);
     machine.kill("goodshed");
@@ -207,7 +207,7 @@ fn an_up_that_was_cut_off_anywhere_is_finished_by_the_next() {
                     fs::remove_file(kill).unwrap();
                     let said = machine.run("up");
                     assert!(said.ok, "after {call}: {}", said.text);
-                    assert_eq!(machine.processes().len(), 4, "after {call}");
+                    assert_eq!(machine.processes().len(), ALL.len(), "after {call}");
                     assert!(machine.run("plan").text.starts_with("Everything"));
                 }
             });
@@ -226,13 +226,13 @@ fn a_component_can_be_left_out_and_come_back_with_its_data() {
         "{plan}"
     );
     machine.up();
-    assert_eq!(machine.processes().len(), 3);
+    assert_eq!(machine.processes().len(), ALL.len() - 1);
     // roundhouse is not told of a registry that is not there.
     assert!(machine.generated("roundhouse.yaml")["registries"].is_null());
     assert!(machine.path("yard/data/goodshed/identity.key").exists());
     machine.set(&[]);
     machine.up();
-    assert_eq!(machine.processes().len(), 4);
+    assert_eq!(machine.processes().len(), ALL.len());
 }
 
 #[test]
@@ -258,7 +258,7 @@ fn functions_are_checked_once_goodshed_can_hand_them_out() {
     machine.up();
     machine.set(&[with_function]);
     machine.up();
-    assert_eq!(machine.processes().len(), 4);
+    assert_eq!(machine.processes().len(), ALL.len());
 }
 
 #[test]

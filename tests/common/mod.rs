@@ -11,7 +11,13 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use serde_json::Value;
 use tempfile::TempDir;
 
-pub const ALL: [&str; 4] = ["stationmaster", "goodshed", "roundhouse", "pointsman"];
+pub const ALL: [&str; 5] = [
+    "stationmaster",
+    "goodshed",
+    "signalbox",
+    "roundhouse",
+    "pointsman",
+];
 
 pub struct Machine {
     dir: TempDir,

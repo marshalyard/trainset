@@ -13,7 +13,7 @@ use serde_json::{json, Map, Value};
 use crate::config::{self, Settings, COMPONENTS, TEMPLATE};
 use crate::docker::{self, Docker};
 use crate::files::{self, folder, Owner};
-use crate::generate::{generate, project};
+use crate::generate::{generate, project, Keys};
 use crate::manage::{delete, in_reverse, size, used};
 use crate::platform::{Me, Place};
 use crate::station::Web;
@@ -208,7 +208,7 @@ pub fn restore(archive: &Path, file: &Path, me: &Me) -> Result<(), String> {
     if data.exists() {
         return Err(in_the_way(&format!("There is data in {}", data.display())));
     }
-    for part in generate(&settings, "", me.containers)?.parts {
+    for part in generate(&settings, &Keys::default(), me.containers)?.parts {
         if let Some(old) = about.versions.get(part.name) {
             if number(old) > number(&part.version) {
                 return Err(format!(

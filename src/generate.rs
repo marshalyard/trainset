@@ -57,11 +57,19 @@ pub fn project(name: &str) -> String {
     format!("marshalyard-{name}")
 }
 
-/// `public_key` is stationmaster's, and `user` is who the containers run as.
-pub fn generate(settings: &Settings, public_key: &str, user: Owner) -> Result<Generated, String> {
+/// The public keys that components are told, to know that something is from there.
+#[derive(Debug, Clone, Default)]
+pub struct Keys {
+    pub stationmaster: String,
+    pub signalbox: String,
+}
+
+/// `user` is who the containers run as.
+pub fn generate(settings: &Settings, keys: &Keys, user: Owner) -> Result<Generated, String> {
     let mut set = set()?;
     let has = |name: &str| settings.components.iter().any(|c| c.name == name);
     let has_goodshed = has("goodshed");
+    let has_signalbox = has("signalbox");
     let (mut parts, mut warnings, mut problems) = (Vec::new(), Vec::new(), Vec::new());
     for component in &settings.components {
         let name = component.name;
@@ -79,7 +87,19 @@ pub fn generate(settings: &Settings, public_key: &str, user: Owner) -> Result<Ge
                 (image, version)
             }
         };
-        let mut config = defaults(name, public_key, has_goodshed);
+        // roundhouse takes its functions from one place. Those that someone wrote here stay.
+        let is_written = ["functions", "tenants"]
+            .iter()
+            .any(|section| component.config.contains_key(*section));
+        let is_told = name == "roundhouse" && has_signalbox && !is_written;
+        if name == "roundhouse" && has_signalbox && is_written {
+            warnings.push(
+                "roundhouse takes its functions from trainset.yaml, so those that are declared with yard do \
+                 not run"
+                    .into(),
+            );
+        }
+        let mut config = defaults(name, keys, has_goodshed, is_told);
         merge(&mut config, &component.config);
         let config = pretty(&Value::Object(config));
         let service = service(component, &image, settings, user);
@@ -144,20 +164,27 @@ fn usual_port(name: &str) -> u16 {
 }
 
 /// What connects a component to the others.
-fn defaults(name: &str, public_key: &str, has_goodshed: bool) -> Map<String, Value> {
+fn defaults(name: &str, keys: &Keys, has_goodshed: bool, is_told: bool) -> Map<String, Value> {
     let mut config = Map::new();
     let listen = format!("0.0.0.0:{}", usual_port(name));
     config.insert("server".into(), json!({ "listen": listen }));
     let path = format!("/var/lib/{name}");
     config.insert("storage".into(), json!({ "path": path }));
     if name != "stationmaster" {
-        let stationmaster = json!({ "url": "http://stationmaster:8060", "public_key": public_key });
+        let key = &keys.stationmaster;
+        let stationmaster = json!({ "url": "http://stationmaster:8060", "public_key": key });
         config.insert("stationmaster".into(), stationmaster);
     }
     match name {
         "roundhouse" => {
-            // Written out, as it refuses a file that only forgot them.
-            config.insert("functions".into(), json!({}));
+            if is_told {
+                let key = &keys.signalbox;
+                let signalbox = json!({ "url": "http://signalbox:8050", "public_key": key });
+                config.insert("signalbox".into(), signalbox);
+            } else {
+                // Written out, as it refuses a file that only forgot them.
+                config.insert("functions".into(), json!({}));
+            }
             if has_goodshed {
                 let goodshed = json!({ "plain_http": true, "sign_for": "goodshed" });
                 let registries = json!({ "goodshed:8070": goodshed });

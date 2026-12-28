@@ -105,7 +105,7 @@ time tests/type.py "[y/N] " y sh -c "$piped"
 [ -z "$(getent group docker | cut -d: -f4)" ] || fail "someone was added to the group docker"
 [ "$(stat -c %U:%a "$HOME/.config/marshalyard/operator.key")" = "$(id -un):600" ] || fail "the key is not its owner's"
 [ "$(sudo stat -c %u:%a $yard/data/goodshed)" = 65532:700 ] || fail "wrong owner of the data"
-[ "$(running | wc -l)" = 4 ] || fail "not all of them run"
+[ "$(running | wc -l)" = 5 ] || fail "not all of them run"
 grep -q "^# name: home" "$settings" || fail "there is no file with the settings"
 [ "$(sudo docker inspect --format '{{.Config.StopTimeout}}' marshalyard-home-pointsman-1)" = 30 ] || fail "too little time to stop"
 
@@ -116,8 +116,44 @@ grep -q "202 Accepted" "$work/said" || fail "the event was not accepted"
 answers 2
 sudo trainset status
 
+step "a function that is declared with yard"
+# As in the README.
+image=ghcr.io/marshalyard/signalbox:0.1.0
+yard() {
+  sudo docker run --rm --network host --user "$(id -u):$(id -g)" -v "$PWD:/work:ro" -w /work \
+    -v "$HOME/.config/marshalyard/operator.key:/key:ro" -e STATIONMASTER_KEY=/key \
+    -e STATIONMASTER_ACCOUNT=stationmaster::account/owner \
+    --entrypoint /usr/local/bin/yard "$image" "$@"
+}
+grep -q "version: ${image##*:}" set.yaml || fail "this test has another yard than the set"
+sudo cp "$settings" "$work/written.yaml"
+digest=$(sed -n 's/^Digest: //p' "$work/roundhouse/examples/order-total/target/wasm32-wasip2/release/pushed")
+sudo sed -i '/^  roundhouse:/,/order-total:/d' "$settings"
+sudo trainset up
+printf 'kind: Function\ntenant: default\nname: declared\nruntime: wasm\ncode: order-total@%s\n' "$digest" \
+  >"$work/declared.yaml"
+chmod 755 "$work"
+chmod 644 "$work/declared.yaml"
+(cd "$work" && yard apply -f declared.yaml) || fail "yard could not declare it"
+# roundhouse takes a moment to fetch and prepare it.
+answered=
+for _ in $(seq 30); do
+  if curl -sf http://127.0.0.1:8090/functions/declared \
+    -H "Marshalyard-Token: $(trainset token --for roundhouse)" -d '{"items":[{"price":5,"quantity":2}]}' |
+    grep -q '{"total":10}'; then
+    answered=yes
+    break
+  fi
+  sleep 1
+done
+[ -n "$answered" ] || fail "the declared function did not answer"
+(cd "$work" && yard delete function/declared) || fail "yard could not delete it"
+sudo cp "$work/written.yaml" "$settings"
+sudo trainset up
+answers 0
+
 step "nobody else can reach it"
-open=$(sudo ss -Hltn | awk '{print $4}' | grep -E ':(8060|8070|8080|8090)$' | grep -v '^127\.0\.0\.1:' || true)
+open=$(sudo ss -Hltn | awk '{print $4}' | grep -E ':(8050|8060|8070|8080|8090)$' | grep -v '^127\.0\.0\.1:' || true)
 [ -z "$open" ] || fail "reachable from outside: $open"
 code=$(curl -s -o /dev/null -w '%{http_code}' -d '{}' http://127.0.0.1:8080/events)
 [ "$code" = 401 ] || fail "an event without a token got $code"
@@ -146,7 +182,7 @@ step "a component that is gone is put back"
 sudo docker rm --force marshalyard-home-goodshed-1
 if sudo trainset status; then fail "status did not notice"; fi
 sudo trainset up
-[ "$(running | wc -l)" = 4 ] || fail "not all of them run"
+[ "$(running | wc -l)" = 5 ] || fail "not all of them run"
 
 step "memory at rest"
 sudo docker stats --no-stream --format '{{.Name}} {{.MemUsage}}'
@@ -169,7 +205,7 @@ station PUT policy/no-events \
 admins_have '["admin","no-events"]'
 sends 403 4
 time sudo trainset backup
-[ "$(running | wc -l)" = 4 ] || fail "not all of them run after the backup"
+[ "$(running | wc -l)" = 5 ] || fail "not all of them run after the backup"
 # Changed after the backup, so the restore has to undo it.
 admins_have '["admin"]'
 sends 202 4
@@ -205,7 +241,7 @@ answers 1
 step "the data goes only with its name"
 if setsid --wait sudo trainset remove --data; then fail "it asked nobody"; fi
 if tests/type.py "to go on: " yes sudo trainset remove --data; then fail "it took another name"; fi
-[ "$(running | wc -l)" = 4 ] || fail "something was stopped"
+[ "$(running | wc -l)" = 5 ] || fail "something was stopped"
 echo WORD=hush | sudo tee /etc/marshalyard/own.env >/dev/null
 tests/type.py "to go on: " home sudo trainset remove --data | tee "$work/said"
 [ ! -e $yard ] && [ "$(ls /etc/marshalyard)" = own.env ] || fail "it left too much, or too little"
