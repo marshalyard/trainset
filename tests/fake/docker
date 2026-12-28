@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+"""Stands in for Docker in the tests, and does only what trainset asks of it.
+
+Its state is in the folder FAKE_DOCKER: `calls` has every call, `containers.json` what runs. A component is played
+by this file too, or is the real program if TRAINSET_TEST_<NAME> has its path. The files `down` and `offline` there
+make it act as if Docker did not run or there was no network, with `strangers` no component reaches stationmaster, and
+`kill-after` has the number of the call after which the caller is killed.
+"""
+import json, os, signal, subprocess, sys, time
+from pathlib import Path
+
+HOME = Path(os.environ["FAKE_DOCKER"])
+USUAL = {"stationmaster": 8060, "goodshed": 8070, "roundhouse": 8090, "pointsman": 8080}
+
+
+def fail(text):
+    print(text, file=sys.stderr)
+    sys.exit(1)
+
+
+def load(path, default):
+    return json.loads(path.read_text()) if path.exists() else default
+
+
+def containers():
+    all = load(HOME / "containers.json", {})
+    for one in all.values():
+        if one["state"] == "running" and not alive(one["pid"]):
+            one["state"] = "exited"
+    return all
+
+
+def save(all):
+    (HOME / "containers.json").write_text(json.dumps(all))
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def end(one):
+    if one["state"] == "running":
+        os.kill(one["pid"], signal.SIGTERM)
+        while alive(one["pid"]):
+            time.sleep(0.01)
+        one["state"] = "exited"
+
+
+def port(compose, name):
+    address = compose["services"][name]["ports"][0]
+    host, outside, inside = address.split(":")
+    assert host == "127.0.0.1" and int(inside) == USUAL[name], address
+    return int(outside)
+
+
+def command(file, name, args):
+    """How to run a component with its file, with the names and paths of this machine."""
+    compose = json.loads(Path(file).read_text())
+    service = compose["services"][name]
+    config_mount, data_mount = service["volumes"]
+    config = (Path(file).parent / config_mount["source"]).read_text()
+    data = data_mount["source"].replace("$$", "$")
+    assert Path(data).is_dir(), data
+    text = config.replace(f'"/var/lib/{name}"', json.dumps(data))
+    text = text.replace(f'"0.0.0.0:{USUAL[name]}"', f'"127.0.0.1:{port(compose, name)}"')
+    for other in compose["services"]:
+        text = text.replace(f"{other}:{USUAL[other]}", f"127.0.0.1:{port(compose, other)}")
+    own = HOME / f"{name}-{os.getpid()}.yaml"
+    own.write_text(text)
+    args = [str(own) if arg == f"/etc/{name}/config.yaml" else arg for arg in args]
+    env = dict(os.environ)
+    for path in service.get("env_file", []):
+        lines = Path(path.replace("$$", "$")).read_text().splitlines()
+        env.update(line.split("=", 1) for line in lines if "=" in line)
+    real = os.environ.get(f"TRAINSET_TEST_{name.upper()}")
+    program = [real] if real else [sys.executable, __file__, "play", name]
+    return program + args, env, compose
+
+
+def up(file, name):
+    program, env, compose = command(file, name, ["run", f"/etc/{name}/config.yaml"])
+    all = containers()
+    key = f"{compose['name']}-{name}"
+    if key in all:
+        end(all[key])
+    log = open(HOME / f"{key}.log", "a")
+    child = subprocess.Popen(program, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    labels = {k: v.replace("$$", "$") for k, v in compose["services"][name]["labels"].items()}
+    labels |= {"com.docker.compose.project": compose["name"], "com.docker.compose.service": name}
+    labels["com.docker.compose.oneoff"] = "False"
+    all[key] = {"state": "running", "pid": child.pid, "labels": labels}
+    save(all)
+
+
+def ps(args):
+    wanted = [args[i + 1].removeprefix("label=").split("=", 1) for i, a in enumerate(args) if a == "--filter"]
+    for key, one in containers().items():
+        if not all(one["labels"].get(name) == value for name, value in wanted):
+            continue
+        if "--quiet" in args:
+            print(key)
+            continue
+        line = args[args.index("--format") + 1].replace("{{.State}}", one["state"])
+        for name, value in one["labels"].items():
+            line = line.replace('{{.Label "%s"}}' % name, value)
+        print(line)
+
+
+def docker(args):
+    if (HOME / "down").exists():
+        fail("Cannot connect to the Docker daemon")
+    match args:
+        case ["info", *_] | ["compose", "version"]:
+            print("fake")
+        case ["ps", *rest]:
+            ps(rest)
+        case ["image", "inspect", "--format", _, image]:
+            if image not in load(HOME / "images.json", []):
+                fail("No such image")
+        case ["pull", "--quiet", image]:
+            if (HOME / "offline").exists():
+                fail("no such host")
+            (HOME / "images.json").write_text(json.dumps(load(HOME / "images.json", []) + [image]))
+        case ["compose", "--file", file, "run", "--rm", "--no-deps", "--no-TTY", name, *rest]:
+            program, env, compose = command(file, name, rest)
+            running = containers().get(f"{compose['name']}-{name}", {}).get("state") == "running"
+            if rest[0] == "operator" and running:
+                fail("the database is in use")
+            sys.exit(subprocess.run(program, env=env, stdin=subprocess.DEVNULL).returncode)
+        case ["compose", "--file", file, "up", "--detach", "--no-deps", "--force-recreate", name]:
+            up(file, name)
+        case ["compose", "--file", file, "stop", name]:
+            all = containers()
+            end(all[json.loads(Path(file).read_text())["name"] + "-" + name])
+            save(all)
+        case ["stop", key]:
+            all = containers()
+            end(all[key])
+            save(all)
+        case ["rm", key]:
+            all = containers()
+            assert all.pop(key)["state"] == "exited"
+            save(all)
+        case ["logs", "--tail", "20", key]:
+            print((HOME / f"{key}.log").read_text(), end="", file=sys.stderr)
+        case _:
+            fail(f"the tests' docker does not know {args}")
+
+
+# The components, as far as trainset can tell them from the real ones.
+
+
+def play(name, args):
+    match args:
+        case ["check", path]:
+            check(name, path)
+        case ["operator", "add", path, who, key]:
+            change(database(json.loads(Path(path).read_text())), f"account/{who}", {"key": key})
+        case ["run", path]:
+            serve(name, check(name, path))
+
+
+def check(name, path):
+    config = json.loads(Path(path).read_text())
+    if "nonsense" in config:
+        fail("unknown field `nonsense`")
+    for needed in {"roundhouse": ["functions"], "pointsman": ["destinations", "routes"]}.get(name, []):
+        if config.get(needed) is None:
+            fail(f"{needed}: is missing")
+    if config.get("functions"):
+        # It fetches their code.
+        import urllib.request
+
+        url = "http://" + next(iter(config["registries"])) + "/readyz"
+        try:
+            urllib.request.urlopen(url)
+        except OSError as problem:
+            fail(f"cannot fetch: {problem}")
+        data = Path(config["storage"]["path"])
+        known = load(data.parent / "stationmaster/stationmaster.db", {}).get("component/roundhouse", {})
+        if known.get("key") != public_key(data / "identity.key"):
+            fail("the registry answered 401")
+    return config
+
+
+def database(config):
+    return Path(config["storage"]["path"]) / "stationmaster.db"
+
+
+def change(path, name, spec):
+    all = load(path, {})
+    all[name] = spec
+    path.write_text(json.dumps(all))
+
+
+def public_key(path):
+    # It is at the end of the private one.
+    return path.read_bytes()[-32:].hex()
+
+
+def serve(name, config):
+    import base64
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    data = Path(config["storage"]["path"])
+    # As the real ones, which make a key if there is none, and then nobody knows it.
+    assert (data / ("stationmaster.key" if name == "stationmaster" else "identity.key")).exists()
+
+    def is_connected():
+        if (HOME / "strangers").exists():
+            return False
+        known = load(data.parent / "stationmaster/stationmaster.db", {}).get(f"component/{name}", {})
+        right = config["stationmaster"]["public_key"] == public_key(data.parent / "stationmaster/stationmaster.key")
+        return right and known.get("key") == public_key(data / "identity.key")
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def answer(self, status, text=""):
+            self.send_response(status)
+            self.send_header("content-length", str(len(text)))
+            self.end_headers()
+            self.wfile.write(text.encode())
+
+        def do_GET(self):
+            if self.path == "/readyz":
+                return self.answer(503 if "never_ready" in config.get("tracing", {}) else 200)
+            if self.path == "/metrics":
+                return self.answer(200, f"{name}_stationmaster_connected {int(is_connected())}\n")
+            self.api()
+
+        def do_PUT(self):
+            self.api()
+
+        def api(self):
+            body = self.rfile.read(int(self.headers.get("content-length", 0)))
+            head = self.headers["marshalyard-token"].split(".")[0]
+            key = json.loads(base64.urlsafe_b64decode(head + "=="))["kid"]
+            all = load(database(config), {})
+            if all.get("account/owner", {}).get("key") != key:
+                return self.answer(401, "who are you?")
+            thing = self.path.removeprefix("/v1/")
+            if self.command == "PUT":
+                change(database(config), thing, json.loads(body))
+                return self.answer(201, "{}")
+            if thing not in all:
+                return self.answer(404, "there is no such thing")
+            self.answer(200, json.dumps({"spec": all[thing]}))
+
+        def log_message(self, *_):
+            pass
+
+    host, number = config["server"]["listen"].split(":")
+    print(f"{name} plays", file=sys.stderr, flush=True)
+    ThreadingHTTPServer((host, int(number)), Handler).serve_forever()
+
+
+def main():
+    args = sys.argv[1:]
+    if args[0] == "play":
+        return play(args[1], args[2:])
+    with open(HOME / "calls", "a") as calls:
+        calls.write(" ".join(args).replace("\n", " ") + "\n")
+    kill = HOME / "kill-after"
+    try:
+        docker(args)
+    finally:
+        sys.stdout.flush()
+        if kill.exists() and len((HOME / "calls").read_text().splitlines()) == int(kill.read_text()):
+            os.kill(os.getppid(), signal.SIGKILL)
+
+
+main()

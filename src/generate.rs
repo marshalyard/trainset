@@ -1,0 +1,271 @@
+//! What Docker and the components are given.
+
+use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+use telegraph::config::parse;
+
+use crate::config::{Component, Settings, COMPONENTS};
+use crate::files::{self, sha256, Owner};
+
+const SET: &str = include_str!("../set.yaml");
+
+/// A version that was tested together with the others.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tested {
+    pub version: String,
+    pub digest: String,
+}
+
+pub fn set() -> Result<BTreeMap<String, Tested>, String> {
+    parse(SET).map_err(|problem| format!("set.yaml: {problem}"))
+}
+
+/// Everything about one component that decides whether it has to be started again.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Part {
+    pub name: &'static str,
+    pub version: String,
+    pub image: String,
+    pub port: u16,
+    /// Its own config file. JSON is YAML too.
+    pub config: String,
+    /// Its section of the compose file.
+    service: Value,
+    /// Of all of the above, and of what its `env_file` holds.
+    pub hash: String,
+}
+
+#[derive(Debug)]
+pub struct Generated {
+    pub parts: Vec<Part>,
+    pub compose: String,
+    pub warnings: Vec<String>,
+}
+
+/// Labels of a container, which say what it was made from.
+pub const HASH: &str = "marshalyard.hash";
+pub const VERSION: &str = "marshalyard.version";
+pub const FOLDER: &str = "marshalyard.folder";
+
+/// The name that Docker knows the installation by.
+pub fn project(name: &str) -> String {
+    format!("marshalyard-{name}")
+}
+
+/// `public_key` is stationmaster's, and `user` is who the containers run as.
+pub fn generate(settings: &Settings, public_key: &str, user: Owner) -> Result<Generated, String> {
+    let mut set = set()?;
+    let has = |name: &str| settings.components.iter().any(|c| c.name == name);
+    let has_goodshed = has("goodshed");
+    let (mut parts, mut warnings, mut problems) = (Vec::new(), Vec::new(), Vec::new());
+    for component in &settings.components {
+        let name = component.name;
+        let tested = set.remove(name);
+        let tested = tested.ok_or_else(|| format!("set.yaml has no {name}"))?;
+        let (image, version) = match &component.version {
+            Some(version) if *version != tested.version => {
+                warnings.push(format!("{name} {version} was not tested with the others"));
+                let image = format!("ghcr.io/marshalyard/{name}:{version}");
+                (image, version.clone())
+            }
+            _ => {
+                let Tested { version, digest } = tested;
+                let image = format!("ghcr.io/marshalyard/{name}:{version}@{digest}");
+                (image, version)
+            }
+        };
+        let mut config = defaults(name, public_key, has_goodshed);
+        merge(&mut config, &component.config);
+        let config = pretty(&Value::Object(config));
+        let service = service(component, &image, settings, user);
+        let mut all = format!("{version}\n{service}\n{config}");
+        if let Some(path) = &component.env_file {
+            match secrets(path) {
+                Ok(secrets) => all += &secrets,
+                Err(problem) => problems.push(format!("components.{name}.env_file: {problem}")),
+            }
+        }
+        parts.push(Part {
+            name,
+            version,
+            image,
+            port: component.port,
+            config,
+            service,
+            hash: sha256(&all),
+        });
+    }
+    if !problems.is_empty() {
+        return Err(problems.join("\n"));
+    }
+    let services: Map<String, Value> = parts.iter().map(|part| part.labelled(settings)).collect();
+    let compose = json!({ "name": project(&settings.name), "services": services });
+    Ok(Generated {
+        parts,
+        compose: pretty(&compose),
+        warnings,
+    })
+}
+
+impl Part {
+    fn labelled(&self, settings: &Settings) -> (String, Value) {
+        let mut service = self.service.clone();
+        service["labels"] = json!({
+            HASH: self.hash,
+            VERSION: self.version,
+            FOLDER: escaped(&settings.folder),
+        });
+        (self.name.into(), service)
+    }
+
+    /// The name of its config file, next to the compose file.
+    pub fn file(&self) -> String {
+        format!("{}.yaml", self.name)
+    }
+
+    /// The same file in its container.
+    pub fn inside(&self) -> String {
+        inside(self.name)
+    }
+}
+
+fn inside(name: &str) -> String {
+    format!("/etc/{name}/config.yaml")
+}
+
+fn usual_port(name: &str) -> u16 {
+    let found = COMPONENTS.into_iter().find(|(known, _)| *known == name);
+    found.map_or(0, |(_, port)| port)
+}
+
+/// What connects a component to the others.
+fn defaults(name: &str, public_key: &str, has_goodshed: bool) -> Map<String, Value> {
+    let mut config = Map::new();
+    let listen = format!("0.0.0.0:{}", usual_port(name));
+    config.insert("server".into(), json!({ "listen": listen }));
+    let path = format!("/var/lib/{name}");
+    config.insert("storage".into(), json!({ "path": path }));
+    if name != "stationmaster" {
+        let stationmaster = json!({ "url": "http://stationmaster:8060", "public_key": public_key });
+        config.insert("stationmaster".into(), stationmaster);
+    }
+    match name {
+        "roundhouse" => {
+            // Written out, as it refuses a file that only forgot them.
+            config.insert("functions".into(), json!({}));
+            if has_goodshed {
+                let goodshed = json!({ "plain_http": true, "sign_for": "goodshed" });
+                let registries = json!({ "goodshed:8070": goodshed });
+                config.insert("registries".into(), registries);
+            }
+        }
+        "pointsman" => {
+            config.insert("destinations".into(), json!({}));
+            config.insert("routes".into(), json!([]));
+        }
+        _ => {}
+    }
+    config
+}
+
+/// Sections are merged. Anything else replaces what was there.
+fn merge(into: &mut Map<String, Value>, from: &Map<String, Value>) {
+    for (key, value) in from {
+        match (into.get_mut(key), value) {
+            (Some(Value::Object(old)), Value::Object(new)) => merge(old, new),
+            _ => {
+                into.insert(key.clone(), value.clone());
+            }
+        }
+    }
+}
+
+fn service(component: &Component, image: &str, settings: &Settings, user: Owner) -> Value {
+    let name = component.name;
+    let data = settings.folder.join("data").join(name);
+    let usual = usual_port(name);
+    let mut service = json!({
+        "image": image,
+        "user": format!("{}:{}", user.0, user.1),
+        "restart": "unless-stopped",
+        "stop_grace_period": "30s",
+        "read_only": true,
+        "cap_drop": ["ALL"],
+        "security_opt": ["no-new-privileges:true"],
+        // Nobody but this machine. Docker's ports pass by some firewalls, so this must not be left out.
+        "ports": [format!("127.0.0.1:{}:{usual}", component.port)],
+        "volumes": [
+            {
+                "type": "bind",
+                // Next to the compose file.
+                "source": format!("./{name}.yaml"),
+                "target": inside(name),
+                "read_only": true,
+                "bind": { "create_host_path": false },
+            },
+            {
+                "type": "bind",
+                "source": escaped(&data),
+                "target": format!("/var/lib/{name}"),
+                "bind": { "create_host_path": false },
+            },
+        ],
+        // The usual one never deletes anything.
+        "logging": { "driver": "local" },
+    });
+    if let Some(memory) = component.memory {
+        service["mem_limit"] = json!(memory.to_string());
+    }
+    if let Some(path) = &component.env_file {
+        service["env_file"] = json!([escaped(path)]);
+    }
+    service
+}
+
+/// Compose replaces variables in what it reads, and these are not any.
+fn escaped(path: &Path) -> String {
+    path.display().to_string().replace('$', "$$")
+}
+
+/// What the file holds, if nobody else can read it.
+fn secrets(path: &Path) -> Result<String, String> {
+    let about = std::fs::metadata(path).map_err(|problem| files::at(path, &problem))?;
+    if about.permissions().mode() & 0o077 != 0 {
+        let path = path.display();
+        return Err(format!("others can read {path}; `chmod 600` it"));
+    }
+    std::fs::read_to_string(path).map_err(|problem| files::at(path, &problem))
+}
+
+fn pretty(value: &Value) -> String {
+    format!("{value:#}\n")
+}
+
+/// The settings that differ, by name. Their values may be secrets.
+pub fn differences(old: &str, new: &str) -> Vec<String> {
+    let read = |text: &str| serde_json::from_str::<Value>(text).unwrap_or_default();
+    let mut all = Vec::new();
+    compare("", &read(old), &read(new), &mut all);
+    all
+}
+
+fn compare(at: &str, old: &Value, new: &Value, into: &mut Vec<String>) {
+    let (Value::Object(before), Value::Object(after)) = (old, new) else {
+        if old != new {
+            into.push(at.trim_start_matches('.').into());
+        }
+        return;
+    };
+    let keys = before
+        .keys()
+        .chain(after.keys().filter(|key| !before.contains_key(*key)));
+    for key in keys {
+        let of = |map: &Map<String, Value>| map.get(key).cloned().unwrap_or_default();
+        compare(&format!("{at}.{key}"), &of(before), &of(after), into);
+    }
+}

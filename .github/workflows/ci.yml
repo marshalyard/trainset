@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # A new advisory can break a tree that passed yesterday.
+    - cron: "17 5 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Lint and test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+
+  deny:
+    name: cargo deny
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
+
+  end-to-end:
+    name: End to end (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+            oras: linux_amd64
+            sha256: a3f9600ede822fa0eacc1160cb27243c1253f62cf2ddada7bebe203c551e6bb6
+          # On ARM itself, as for a Raspberry Pi.
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            oras: linux_arm64
+            sha256: 26a0cc897d9237b828c997b767d096798cdb46184183e20765d623edaf3eba95
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip2
+      - uses: actions/checkout@v7
+        with:
+          repository: marshalyard/roundhouse
+          ref: v0.9.0
+          path: target/roundhouse
+      - name: Build an example function
+        working-directory: target/roundhouse/examples/order-total
+        run: cargo build --release --target wasm32-wasip2
+      - name: Get ORAS
+        run: |
+          file=oras_1.5.0_${{ matrix.oras }}.tar.gz
+          curl -sSfLO "https://github.com/oras-project/oras/releases/download/v1.5.0/$file"
+          echo "${{ matrix.sha256 }}  $file" | sha256sum --check
+          sudo tar -xzf "$file" -C /usr/local/bin oras
+      - run: cargo build --release
+      - run: ./tests/end-to-end.sh target/roundhouse/examples/order-total/target/wasm32-wasip2/release/order-total.wasm

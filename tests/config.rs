@@ -1,0 +1,215 @@
+//! What `trainset.yaml` can say, and what is made of it.
+
+use serde_json::{json, Value};
+use trainset::config::{load, COMPONENTS, TEMPLATE};
+use trainset::files::Owner;
+use trainset::generate::{differences, generate, set, Generated};
+use trainset::platform::home_of;
+
+/// Others than the tested ones.
+const VERSIONS: &str = "roundhouse: { version: 1.0.0 }, pointsman: { version: 1.0.0 }";
+
+#[track_caller]
+fn refused(text: &str, reasons: &[&str]) {
+    let problems = load(text).expect_err(text).to_string();
+    for reason in reasons {
+        assert!(problems.contains(reason), "{reason} is not in: {problems}");
+    }
+}
+
+fn made(text: &str) -> Generated {
+    generate(&load(text).unwrap(), "ab12", Owner(65532, 65532)).unwrap()
+}
+
+fn config(made: &Generated, name: &str) -> Value {
+    let part = made.parts.iter().find(|part| part.name == name).unwrap();
+    serde_json::from_str(&part.config).unwrap()
+}
+
+#[test]
+fn an_empty_file_is_a_whole_platform() {
+    // The template is one too, as all of it is a comment.
+    for text in ["", "# nothing\n", TEMPLATE] {
+        let settings = load(text).unwrap();
+        assert_eq!(settings.name, "home");
+        assert_eq!(settings.folder.to_str(), Some("/var/lib/marshalyard"));
+        let ports = settings.components.iter().map(|one| (one.name, one.port));
+        assert!(ports.eq(COMPONENTS));
+    }
+}
+
+#[test]
+fn the_examples_in_the_template_work() {
+    let text = TEMPLATE
+        .lines()
+        .skip(3)
+        .filter(|line| line.starts_with('#'));
+    let text = text.filter(|line| !line.starts_with("# A function"));
+    let text: Vec<&str> = text.map(|line| line.strip_prefix("# ").unwrap()).collect();
+    let settings = load(&text.join("\n")).unwrap();
+    assert_eq!(settings.components[1].memory, Some(1 << 30));
+    let functions = &settings.components[2].config["functions"];
+    assert_eq!(functions["resize"]["runtime"], "wasm");
+    assert!(settings.components[3].config["routes"].is_array());
+}
+
+#[test]
+fn mistakes_are_named_together() {
+    refused(
+        "{ name: My home, folder: here, components: { goodshed: { version: 'a@b', memory: much } } }",
+        &["name:", "folder:", "goodshed.version", "goodshed.memory"],
+    );
+    refused("{ nome: a }", &["nome"]);
+    refused("{ name: -a }", &["name: must start"]);
+    refused("{ folder: / }", &["folder:"]);
+    refused(
+        "{ components: { siding: {} } }",
+        &["siding: there is no such"],
+    );
+    refused("{ components: { goodshed: { ports: 1 } } }", &["ports"]);
+    refused("{ components: { goodshed: { port: 0 } } }", &["from 1"]);
+    refused(
+        "{ components: { goodshed: { port: 8080 } } }",
+        &["8080 already"],
+    );
+    refused(
+        "{ components: { goodshed: { env_file: a.env } } }",
+        &["whole path"],
+    );
+    refused(
+        "{ components: { goodshed: { config: [a] } } }",
+        &["config: must have"],
+    );
+    refused(
+        "{ components: { stationmaster: { enabled: false } } }",
+        &["the others need it"],
+    );
+    // Better than doing less than it says.
+    refused(
+        "{ open: { tls: own }, backup: { keep: 5 } }",
+        &["open:", "backup:"],
+    );
+}
+
+#[test]
+fn what_trainset_decides_cannot_be_set() {
+    for (config, field) in [
+        ("server: { listen: '0.0.0.0:1' }", "server.listen"),
+        ("storage: { path: /tmp }", "storage.path"),
+        ("stationmaster: { url: 'http://a' }", "stationmaster"),
+        // These would remove the section, and what trainset sets in it.
+        ("server:", "server"),
+        ("storage: none", "storage"),
+        ("stationmaster:", "stationmaster"),
+    ] {
+        let text = format!("components:\n  goodshed:\n    config:\n      {config}\n");
+        refused(&text, &[&format!("components.goodshed.config.{field}: ")]);
+    }
+}
+
+#[test]
+fn sections_are_merged_and_anything_else_is_replaced() {
+    let made = made(
+        "components:
+  goodshed: { config: { server: { x: 1 }, limits: { tenant: 20GiB } } }
+  roundhouse:
+    version: 1.0.0
+    config: { registries: { other: {} }, functions: { f: { runtime: wasm } } }
+  pointsman: { version: 1.0.0, config: { routes: [{ match: {}, to: [a] }] } }
+",
+    );
+    let goodshed = config(&made, "goodshed");
+    assert_eq!(
+        goodshed["server"],
+        json!({"listen": "0.0.0.0:8070", "x": 1})
+    );
+    assert_eq!(goodshed["limits"], json!({"tenant": "20GiB"}));
+    let there = json!({"url": "http://stationmaster:8060", "public_key": "ab12"});
+    assert_eq!(goodshed["stationmaster"], there);
+    let roundhouse = config(&made, "roundhouse");
+    let registries = roundhouse["registries"].as_object().unwrap();
+    assert!(registries.keys().eq(["goodshed:8070", "other"]));
+    assert_eq!(config(&made, "pointsman")["routes"][0]["to"], json!(["a"]));
+    assert!(config(&made, "stationmaster")["stationmaster"].is_null());
+}
+
+#[test]
+fn an_empty_platform_says_that_it_is_empty() {
+    let made = made("");
+    assert!(made.warnings.is_empty());
+    assert_eq!(config(&made, "roundhouse")["functions"], json!({}));
+    assert_eq!(config(&made, "pointsman")["destinations"], json!({}));
+    assert_eq!(config(&made, "pointsman")["routes"], json!([]));
+}
+
+#[test]
+fn containers_are_shut_in() {
+    let made = made(&format!(
+        "{{ folder: '/a$b', components: {{ goodshed: {{ port: 9000, memory: 1GiB }}, {VERSIONS} }} }}"
+    ));
+    let compose: Value = serde_json::from_str(&made.compose).unwrap();
+    assert_eq!(compose["name"], "marshalyard-home");
+    for (name, port) in COMPONENTS {
+        let service = &compose["services"][name];
+        let outside = if name == "goodshed" { 9000 } else { port };
+        assert_eq!(
+            service["ports"],
+            json!([format!("127.0.0.1:{outside}:{port}")])
+        );
+        assert_eq!(service["user"], "65532:65532");
+        assert_eq!(service["read_only"], true);
+        assert_eq!(service["cap_drop"], json!(["ALL"]));
+        assert_eq!(service["logging"]["driver"], "local");
+        assert_eq!(service["volumes"][0]["read_only"], true);
+        // Compose would take `$b` for a variable.
+        let data = format!("/a$$b/data/{name}");
+        assert_eq!(service["volumes"][1]["source"], json!(data));
+    }
+    assert_eq!(compose["services"]["goodshed"]["mem_limit"], "1073741824");
+}
+
+#[test]
+fn tested_versions_are_named_by_digest_and_others_come_with_a_warning() {
+    let made = made(&format!("{{ components: {{ {VERSIONS} }} }}"));
+    let tested = set().unwrap()["goodshed"].clone();
+    let image = format!(
+        "ghcr.io/marshalyard/goodshed:{}@{}",
+        tested.version, tested.digest
+    );
+    assert_eq!(made.parts[1].image, image);
+    assert_eq!(made.parts[2].image, "ghcr.io/marshalyard/roundhouse:1.0.0");
+    assert_eq!(made.warnings.len(), 2, "{:?}", made.warnings);
+    // Naming the tested one changes nothing.
+    let same = load(&format!(
+        "{{ components: {{ goodshed: {{ version: {} }}, {VERSIONS} }} }}",
+        tested.version
+    ));
+    let same = generate(&same.unwrap(), "ab12", Owner(65532, 65532)).unwrap();
+    assert_eq!(same.compose, made.compose);
+}
+
+#[test]
+fn the_set_has_every_component_with_a_digest() {
+    let set = set().unwrap();
+    assert!(COMPONENTS.iter().all(|(name, _)| set.contains_key(*name)));
+    assert_eq!(set.len(), COMPONENTS.len());
+    for (name, tested) in set {
+        let digits = tested.digest.strip_prefix("sha256:").unwrap();
+        assert!(digits.len() == 64 && !tested.version.is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn a_difference_is_named_without_its_value() {
+    let old = r#"{"a": {"token": "secret", "b": 1}, "c": [1]}"#;
+    let new = r#"{"a": {"token": "other", "b": 1}, "c": [2], "d": 1}"#;
+    assert_eq!(differences(old, new), ["a.token", "c", "d"]);
+    assert!(differences(old, old).is_empty());
+}
+
+#[test]
+fn the_home_of_whoever_used_sudo_is_found() {
+    let accounts = "root:x:0:0::/root:/bin/sh\nmira:x:1000:1000:Mira:/home/mira:/bin/sh\n";
+    assert_eq!(home_of(accounts, 1000), Some("/home/mira".into()));
+    assert_eq!(home_of(accounts, 1001), None);
+}

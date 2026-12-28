@@ -1,0 +1,26 @@
+# What this installation is like. Everything is optional, and the values shown are the defaults, except where noted.
+# After a change, `trainset plan` shows what it would do, and `trainset up` does it.
+
+# name: home
+# folder: /var/lib/marshalyard  # everything that the components store
+
+# components:                   # stationmaster, goodshed, roundhouse and pointsman
+#   goodshed:
+#     enabled: true             # false leaves it out; its data stays
+#     port: 8070                # on this machine, which alone can reach it
+#     version: 0.6.0            # default the tested one; another one is at your own risk
+#     memory: 1GiB              # default no limit
+#     env_file: /etc/marshalyard/goodshed.env  # default none; secrets, which `config` names as ${NAME}
+#     config:                   # any setting of the component's own file, over what trainset sets
+#       limits: { tenant: 20GiB }
+
+# A function, and the events that it gets. Push its code to localhost:8070/default/resize first.
+#   roundhouse:
+#     config:
+#       functions:
+#         resize: { runtime: wasm, component: "goodshed:8070/default/resize@sha256:4b1d..." }
+#   pointsman:
+#     config:
+#       destinations:
+#         resize: { url: "http://roundhouse:8090/functions/resize", sign_for: roundhouse }
+#       routes: [{ match: { type: "image.*" }, to: [resize] }]

@@ -1,0 +1,336 @@
+//! Making the platform as the file says, and saying what that would change.
+
+use std::collections::BTreeMap;
+use std::fmt::{self, Display};
+use std::fs;
+use std::net::{Ipv4Addr, TcpListener};
+use std::path::Path;
+use std::time::Duration;
+
+use crate::config::Settings;
+use crate::docker::{starts_with_machine, Container, Docker};
+use crate::files::{self, folder};
+use crate::generate::{differences, generate, project, Generated, Part};
+use crate::platform::{owner, Me, Place};
+use crate::station::Station;
+
+/// Of the disk, which images and events need.
+const LEAST_FREE: u64 = 2 << 30;
+const COMPOSE: &str = "compose.yaml";
+
+/// Why a component has to be started, or stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    Install,
+    /// It is as it should be, but does not run.
+    Start,
+    Version(String),
+    /// The settings that differ. None are named if it is something outside of its own file.
+    Settings(Vec<String>),
+    /// Someone changed a generated file.
+    Edited,
+    /// Nobody wants it any more.
+    Remove,
+}
+
+/// What has to be done, by component, in the order in which it is done.
+#[derive(Debug, PartialEq)]
+pub struct Plan(Vec<(String, String, Change)>);
+
+impl Plan {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn of(&self, name: &str) -> Option<&Change> {
+        let found = self.0.iter().find(|(component, _, _)| component == name);
+        found.map(|(_, _, change)| change)
+    }
+}
+
+impl Display for Plan {
+    fn fmt(&self, to: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (name, version, change) in &self.0 {
+            write!(to, "  {name:<14} ")?;
+            match change {
+                Change::Install => writeln!(to, "install {version}")?,
+                Change::Start => writeln!(to, "start; it does not run")?,
+                Change::Version(old) => writeln!(to, "restart with {version} instead of {old}")?,
+                Change::Settings(all) if all.is_empty() => {
+                    writeln!(to, "restart with other settings of its container")?;
+                }
+                Change::Settings(all) => {
+                    writeln!(to, "restart with a change of {}", all.join(", "))?;
+                }
+                Change::Edited => writeln!(to, "restart, as a generated file was changed by hand")?,
+                Change::Remove => writeln!(to, "stop and remove; its data stays")?,
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Compares what should be with what is.
+fn compare(
+    generated: &Generated,
+    containers: &BTreeMap<String, Container>,
+    place: &Place,
+) -> Result<Plan, String> {
+    let mut plan = Vec::new();
+    for part in &generated.parts {
+        let file = files::read(&place.generated().join(part.file()))?;
+        let change = match containers.get(part.name) {
+            None => Change::Install,
+            Some(there) if there.version != part.version => Change::Version(there.version.clone()),
+            Some(there) if there.hash != part.hash => {
+                let old = file.unwrap_or_default();
+                Change::Settings(differences(&old, &part.config))
+            }
+            _ if file.as_ref() != Some(&part.config) => Change::Edited,
+            Some(there) if !there.is_running => Change::Start,
+            Some(_) => continue,
+        };
+        plan.push((part.name.into(), part.version.clone(), change));
+    }
+    for (name, there) in containers {
+        if !generated.parts.iter().any(|part| part.name == name) {
+            plan.push((name.clone(), there.version.clone(), Change::Remove));
+        }
+    }
+    Ok(Plan(plan))
+}
+
+/// Refuses what would leave the installation that is there behind, with its data.
+fn is_the_same(
+    settings: &Settings,
+    containers: &BTreeMap<String, Container>,
+    place: &Place,
+) -> Result<(), String> {
+    let folder = settings.folder.display().to_string();
+    if let Some(there) = containers.values().find(|there| there.folder != folder) {
+        return Err(format!(
+            "folder: the components that run have their data in {}; stop them and move it yourself",
+            there.folder
+        ));
+    }
+    let old = files::read(&place.generated().join(COMPOSE))?;
+    let old = old.and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+    let old = old.and_then(|compose| Some(compose["name"].as_str()?.to_string()));
+    match old {
+        Some(old) if old != project(&settings.name) => Err(format!(
+            "name: this folder belongs to the installation {}",
+            old.trim_start_matches("marshalyard-")
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// What `up` would do, and what one should know about it. Nothing is changed.
+pub fn plan(settings: &Settings, me: &Me) -> Result<(Plan, Vec<String>), String> {
+    let docker = Docker::new(project(&settings.name))?;
+    let place = Place::new(settings);
+    let containers = docker.containers()?;
+    is_the_same(settings, &containers, &place)?;
+    // Without a key, there is nothing yet that could differ.
+    let key = place.public_key("stationmaster")?.unwrap_or_default();
+    let generated = generate(settings, &key, me.containers)?;
+    let plan = compare(&generated, &containers, &place)?;
+    Ok((plan, generated.warnings))
+}
+
+pub async fn up(settings: &Settings, me: &Me, patience: Duration) -> Result<(), String> {
+    let docker = Docker::new(project(&settings.name))?;
+    let place = Place::new(settings);
+    let free = place.free()?;
+    if free < LEAST_FREE {
+        let (free, least) = (free >> 20, LEAST_FREE >> 20);
+        return Err(format!(
+            "only {free} MiB of the disk are free, and {least} are needed"
+        ));
+    }
+    let _lock = place.lock()?;
+    let containers = docker.containers()?;
+    is_the_same(settings, &containers, &place)?;
+    place.make_keys(me)?;
+    let owner = owner(me)?;
+    let key = place.public_key("stationmaster")?.unwrap_or_default();
+    let generated = generate(settings, &key, me.containers)?;
+    for warning in &generated.warnings {
+        eprintln!("warning: {warning}");
+    }
+    let plan = compare(&generated, &containers, &place)?;
+    ports(&generated, &containers)?;
+    // All of them before anything stops.
+    for part in changed(&generated, &plan) {
+        docker.fetch(&part.image)?;
+    }
+
+    let up = Up {
+        docker,
+        place,
+        me,
+        station: Station::new(owner, port_of(&generated, "stationmaster"))?,
+        patience,
+    };
+    let is_running = |name: &str| containers.get(name).is_some_and(|there| there.is_running);
+    // roundhouse checks its functions by fetching them. By then goodshed must run, and know roundhouse.
+    let can_fetch = is_running("goodshed") && is_running("roundhouse");
+    let later = |part: &Part| part.name == "roundhouse" && !can_fetch;
+    let next = up.place.next();
+    up.write_all(&next, &generated)?;
+    let checked = changed(&generated, &plan)
+        .filter(|part| !later(part))
+        .try_for_each(|part| up.check(&next, part));
+    // Whatever came of it. What is used is written again.
+    let _ = fs::remove_dir_all(&next);
+    checked?;
+
+    let live = up.place.generated();
+    for (name, _, change) in &plan.0 {
+        if *change == Change::Remove {
+            up.docker.remove(name)?;
+            println!("  {name:<14} removed; its data stays");
+        }
+    }
+    folder(&live, 0o755, None)?;
+    up.place
+        .write_config(&live.join(COMPOSE), &generated.compose, me)?;
+    for part in &generated.parts {
+        let change = plan.of(part.name);
+        if change.is_some() {
+            up.place
+                .write_config(&live.join(part.file()), &part.config, me)?;
+            if later(part) {
+                up.check(&live, part)?;
+            }
+            up.start(&live, part)?;
+        }
+        up.ready(part).await?;
+        if part.name == "stationmaster" {
+            up.introduce(&live, part, &generated).await?;
+        }
+        let state = match change {
+            Some(_) => "ready",
+            None => "ready, no change",
+        };
+        println!("  {:<14} {:<8} {state}", part.name, part.version);
+    }
+    if !starts_with_machine() {
+        eprintln!(
+            "warning: Docker does not start with this machine, so nothing would run after a restart; \
+             `systemctl enable docker.service` changes that"
+        );
+    }
+    Ok(())
+}
+
+fn changed<'a>(generated: &'a Generated, plan: &'a Plan) -> impl Iterator<Item = &'a Part> {
+    let parts = generated.parts.iter();
+    parts.filter(|part| plan.of(part.name).is_some())
+}
+
+fn port_of(generated: &Generated, name: &str) -> u16 {
+    let found = generated.parts.iter().find(|part| part.name == name);
+    found.map_or(0, |part| part.port)
+}
+
+/// Finds out now if another program has a port, and not when half of it runs.
+fn ports(generated: &Generated, containers: &BTreeMap<String, Container>) -> Result<(), String> {
+    for part in &generated.parts {
+        let has_it = containers
+            .get(part.name)
+            .is_some_and(|there| there.is_running);
+        if !has_it && TcpListener::bind((Ipv4Addr::LOCALHOST, part.port)).is_err() {
+            let (name, port) = (part.name, part.port);
+            return Err(format!(
+                "port {port} is taken by another program; choose one with components.{name}.port"
+            ));
+        }
+    }
+    Ok(())
+}
+
+struct Up<'a> {
+    docker: Docker,
+    place: Place,
+    me: &'a Me,
+    station: Station,
+    patience: Duration,
+}
+
+impl Up<'_> {
+    fn write_all(&self, to: &Path, generated: &Generated) -> Result<(), String> {
+        folder(to, 0o755, None)?;
+        for part in &generated.parts {
+            self.place
+                .write_config(&to.join(part.file()), &part.config, self.me)?;
+        }
+        self.place
+            .write_config(&to.join(COMPOSE), &generated.compose, self.me)
+    }
+
+    /// Lets a component read its new file.
+    fn check(&self, from: &Path, part: &Part) -> Result<(), String> {
+        let args = ["check", &part.inside()];
+        let checked = self.docker.once(&from.join(COMPOSE), part.name, &args);
+        checked.map(drop).map_err(|problem| {
+            format!(
+                "{} refuses its settings, so it was not changed:\n{problem}",
+                part.name
+            )
+        })
+    }
+
+    fn start(&self, live: &Path, part: &Part) -> Result<(), String> {
+        if part.name == "stationmaster" && !self.place.has_rules() {
+            self.add_owner(live, part)?;
+        }
+        self.docker.start(&live.join(COMPOSE), part.name)
+    }
+
+    /// stationmaster must not run meanwhile.
+    fn add_owner(&self, live: &Path, part: &Part) -> Result<(), String> {
+        let key = self.station.owner_key();
+        let args = ["operator", "add", &part.inside(), "owner", &key];
+        self.docker
+            .once(&live.join(COMPOSE), part.name, &args)
+            .map(drop)
+    }
+
+    async fn ready(&self, part: &Part) -> Result<(), String> {
+        let ready = self
+            .station
+            .ready(part.name, part.port, self.patience)
+            .await;
+        ready.map_err(|problem| {
+            let log = self.docker.log(part.name);
+            format!("{problem}\nThose after it were not changed. It wrote:\n{log}")
+        })
+    }
+
+    /// Tells stationmaster about the owner and the components, as far as it does not know them.
+    async fn introduce(
+        &self,
+        live: &Path,
+        part: &Part,
+        generated: &Generated,
+    ) -> Result<(), String> {
+        if !self.station.knows_owner().await? {
+            // The database or the key was lost. An operator can only be added from outside.
+            self.docker.stop(&live.join(COMPOSE), part.name)?;
+            self.add_owner(live, part)?;
+            self.docker.start(&live.join(COMPOSE), part.name)?;
+            self.ready(part).await?;
+        }
+        self.station.make_default_tenant().await?;
+        for part in &generated.parts {
+            if part.name == "stationmaster" {
+                continue;
+            }
+            let key = self.place.public_key(part.name)?;
+            let key = key.ok_or_else(|| format!("{} has no key", part.name))?;
+            self.station.register(part.name, &key).await?;
+        }
+        Ok(())
+    }
+}
