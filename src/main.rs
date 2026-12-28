@@ -8,7 +8,7 @@ use tokio::runtime::{Builder, Runtime};
 
 use trainset::config::{self, Settings};
 use trainset::platform::{token, Me};
-use trainset::{docker, files, install, manage, up};
+use trainset::{backup, docker, files, install, manage, up};
 
 const USAGE: &str = "usage:
   trainset up       make the platform as the file says; also changes and repairs it
@@ -16,6 +16,9 @@ const USAGE: &str = "usage:
   trainset status   show how each component is
   trainset token --for <component>
                     a token of the owner, for signing in at goodshed or for one request
+  trainset backup   stop everything for a moment, and copy it into one file
+  trainset restore <file>
+                    bring a backup back, where there is no data yet
   trainset down     stop everything until the next `up`
   trainset remove [--data]
                     remove everything but the data, or that too
@@ -47,6 +50,10 @@ fn main() -> ExitCode {
             let token = Me::find(&env).and_then(|me| token(&me, component));
             token.map(|token| println!("{token}"))
         }
+        ["backup"] => run_backup(),
+        ["restore", file] => Me::find(&env)
+            .and_then(|me| backup::restore(Path::new(file), &path(), &me))
+            .and_then(|()| run_up()),
         ["down"] => load(&path()).and_then(|settings| manage::down(&settings)),
         ["remove"] => run_remove(false),
         ["remove", "--data"] => run_remove(true),
@@ -102,6 +109,22 @@ fn patience() -> Result<Duration, String> {
 fn run_status() -> Result<bool, String> {
     let (settings, me) = (load(&path())?, Me::find(&env)?);
     runtime()?.block_on(manage::status(&settings, &me))
+}
+
+fn run_backup() -> Result<(), String> {
+    let (path, patience) = (path(), patience()?);
+    let settings = load(&path)?;
+    let done = runtime()?.block_on(backup::backup(&settings, &path, patience))?;
+    println!("\n{}", done.display());
+    println!("It holds private keys and is not encrypted. It is on the same disk, so copy it somewhere else, too.");
+    for secrets in settings
+        .components
+        .iter()
+        .filter_map(|c| c.env_file.as_ref())
+    {
+        println!("{} is not in it.", secrets.display());
+    }
+    Ok(())
 }
 
 fn run_remove(with_data: bool) -> Result<(), String> {

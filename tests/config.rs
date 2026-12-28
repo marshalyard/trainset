@@ -85,10 +85,14 @@ fn mistakes_are_named_together() {
         &["the others need it"],
     );
     // Better than doing less than it says.
+    refused("{ open: { tls: own } }", &["open:"]);
     refused(
-        "{ open: { tls: own }, backup: { keep: 5 } }",
-        &["open:", "backup:"],
+        "{ backup: { keep: 0 } }",
+        &["backup.keep: must be 1 or more"],
     );
+    refused("{ backup: { every: day } }", &["every"]);
+    let kept = |yaml| load(yaml).unwrap().keep;
+    assert_eq!((kept("{}"), kept("{ backup: { keep: 2 } }")), (5, 2));
 }
 
 #[test]

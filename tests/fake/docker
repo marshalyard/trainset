@@ -92,7 +92,7 @@ def up(file, name):
     labels = {k: v.replace("$$", "$") for k, v in compose["services"][name]["labels"].items()}
     labels |= {"com.docker.compose.project": compose["name"], "com.docker.compose.service": name}
     labels["com.docker.compose.oneoff"] = "False"
-    all[key] = {"state": "running", "pid": child.pid, "labels": labels}
+    all[key] = {"state": "running", "pid": child.pid, "labels": labels, "file": file}
     save(all)
     networks = set(load(HOME / "networks.json", [])) | {compose["name"]}
     (HOME / "networks.json").write_text(json.dumps(sorted(networks)))
@@ -135,6 +135,10 @@ def docker(args):
             sys.exit(subprocess.run(program, env=env, stdin=subprocess.DEVNULL).returncode)
         case ["compose", "--file", file, "up", "--detach", "--no-deps", "--force-recreate", name]:
             up(file, name)
+        case ["start", key]:
+            one = containers()[key]
+            if one["state"] != "running":
+                up(one["file"], one["labels"]["com.docker.compose.service"])
         case ["stop", key]:
             all = containers()
             end(all[key])

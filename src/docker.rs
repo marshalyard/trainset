@@ -130,6 +130,14 @@ impl Docker {
         Ok(())
     }
 
+    /// Starts a component that was stopped, as it was.
+    pub fn go_on(&self, component: &str) -> Result<(), String> {
+        for id in self.ids(component)?.lines() {
+            docker(&["start", id])?;
+        }
+        Ok(())
+    }
+
     fn ids(&self, component: &str) -> Result<String, String> {
         // By project, as the file may not have it any more.
         let service = format!("label=com.docker.compose.service={component}");

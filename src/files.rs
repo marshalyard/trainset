@@ -2,7 +2,7 @@
 
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::{chown, DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{chown, DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
@@ -54,6 +54,12 @@ pub fn give(path: &Path, owner: Option<Owner>) -> io::Result<()> {
         Some(Owner(user, group)) => chown(path, Some(user), Some(group)),
         None => Ok(()),
     }
+}
+
+/// Keeps others out of a folder.
+pub fn only_mine(path: &Path) -> Result<(), String> {
+    let set = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+    set.map_err(|problem| at(path, &problem))
 }
 
 /// What a file holds, or nothing if there is none.

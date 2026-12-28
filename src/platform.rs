@@ -67,7 +67,7 @@ impl Me {
     }
 
     /// The owner of what a component stores.
-    fn component(&self) -> Option<Owner> {
+    pub fn component(&self) -> Option<Owner> {
         self.is_root.then_some(self.containers)
     }
 }
@@ -112,6 +112,10 @@ impl Place {
     /// What is being checked, before anything uses it.
     pub fn next(&self) -> PathBuf {
         self.folder.join("next")
+    }
+
+    pub fn backups(&self) -> PathBuf {
+        self.folder.join("backups")
     }
 
     pub fn data(&self, component: &str) -> PathBuf {

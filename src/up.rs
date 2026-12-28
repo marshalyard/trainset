@@ -15,7 +15,7 @@ use crate::platform::{owner, Me, Place};
 use crate::station::Station;
 
 /// Of the disk, which images and events need.
-const LEAST_FREE: u64 = 2 << 30;
+pub const LEAST_FREE: u64 = 2 << 30;
 const COMPOSE: &str = "compose.yaml";
 
 /// Why a component has to be started, or stopped.

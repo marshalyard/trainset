@@ -54,7 +54,7 @@ pub async fn status(settings: &Settings, me: &Me) -> Result<bool, String> {
 }
 
 /// What a folder takes of the disk.
-fn used(path: &Path) -> Result<u64, String> {
+pub fn used(path: &Path) -> Result<u64, String> {
     let about = match fs::symlink_metadata(path) {
         // Components delete files meanwhile.
         Err(problem) if problem.kind() == ErrorKind::NotFound => return Ok(0),
@@ -69,7 +69,7 @@ fn used(path: &Path) -> Result<u64, String> {
     Ok(sum)
 }
 
-fn size(bytes: u64) -> String {
+pub fn size(bytes: u64) -> String {
     match bytes >> 20 {
         0 => format!("{} KiB", bytes >> 10),
         mib @ 1..10_240 => format!("{mib} MiB"),
@@ -97,7 +97,7 @@ pub fn down(settings: &Settings) -> Result<(), String> {
 }
 
 /// The components, from the last that starts to the first.
-fn in_reverse<'a>(names: impl Iterator<Item = &'a String>) -> Vec<&'a str> {
+pub fn in_reverse<'a>(names: impl Iterator<Item = &'a String>) -> Vec<&'a str> {
     let at = |name: &str| COMPONENTS.iter().position(|(known, _)| *known == name);
     let mut names: Vec<&str> = names.map(String::as_str).collect();
     names.sort_by_key(|name| std::cmp::Reverse(at(name)));
@@ -152,12 +152,8 @@ pub fn remove(
         }
         let _ = fs::remove_dir(settings.folder.join("data"));
     }
-    for made in [
-        place.generated(),
-        place.next(),
-        settings.folder.join("lock"),
-    ] {
-        delete(&made)?;
+    for made in ["generated", "next", "restoring", "lock"] {
+        delete(&settings.folder.join(made))?;
     }
     // These go only if nothing is left in them.
     let _ = fs::remove_dir(&settings.folder);
@@ -168,13 +164,17 @@ pub fn remove(
         let _ = fs::remove_dir(ETC);
     }
     println!();
-    if settings.folder.exists() {
-        let what = if with_data {
-            "Something that is not trainset's"
-        } else {
-            "The data"
-        };
-        println!("{what} is still in {}.", settings.folder.display());
+    let backups = place.backups();
+    if backups.exists() {
+        println!("Your backups are still in {}.", backups.display());
+    }
+    if settings.folder.join("data").exists() && !with_data {
+        println!("The data is still in {}.", settings.folder.display());
+    } else if others(&settings.folder)? {
+        println!(
+            "Something that is not trainset's is still in {}.",
+            settings.folder.display()
+        );
     }
     if file.exists() {
         println!("Your settings are still in {}.", file.display());
@@ -189,6 +189,17 @@ pub fn remove(
     }
     println!("Docker, the images it fetched, and your key are still there, too.");
     Ok(())
+}
+
+/// Whether there is anything but backups.
+fn others(folder: &Path) -> Result<bool, String> {
+    if !folder.exists() {
+        return Ok(false);
+    }
+    let entries = fs::read_dir(folder).map_err(|problem| files::at(folder, &problem))?;
+    Ok(entries
+        .flatten()
+        .any(|entry| entry.file_name() != "backups"))
 }
 
 /// What someone put next to the settings, or named in them, such as files with secrets.
@@ -206,7 +217,7 @@ fn beside(settings: &Settings) -> Result<BTreeSet<PathBuf>, String> {
 }
 
 /// Deletes a file or a folder. Of a link, only the link.
-fn delete(path: &Path) -> Result<(), String> {
+pub fn delete(path: &Path) -> Result<(), String> {
     let deleted = match fs::symlink_metadata(path) {
         Ok(about) if about.is_dir() => fs::remove_dir_all(path),
         Ok(_) => fs::remove_file(path),

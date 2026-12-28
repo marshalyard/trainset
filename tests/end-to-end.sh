@@ -37,6 +37,25 @@ answers() {
   done
   fail "the function was called '$(calls)' times and not $1"
 }
+# The owner changes what stationmaster knows about the tenant `default`.
+station() {
+  curl -sf -X "$1" "http://127.0.0.1:8060/v1/tenants/default/$2" \
+    -H "Marshalyard-Token: $(trainset token --for stationmaster)" ${3:+-d "$3"}
+}
+# The policies of the group that the owner is in.
+admins_have() {
+  local members
+  members=$(station GET group/admins | jq -c .spec.members)
+  station PUT group/admins "{\"members\":$members,\"policies\":$1}" >/dev/null
+}
+# Waits until an event is answered with this.
+sends() {
+  for _ in $(seq 60); do
+    [ "$(send "$2")" = "$1" ] && return
+    sleep 1
+  done
+  fail "an event did not get $1"
+}
 running() { sudo docker ps --quiet --no-trunc | sort; }
 # As someone does who types the command: the script comes from a pipe, and the answers from the terminal.
 piped='curl -fsSL "$TRAINSET_DOWNLOAD/install.sh" | sh'
@@ -142,6 +161,30 @@ sleep 3
 sudo trainset up
 answers 0
 [ "$(send 3)" = 202 ] || fail "the event was not accepted"
+answers 1
+
+step "a backup brings everything back"
+station PUT policy/no-events \
+  '{"statements":[{"effect":"deny","actions":["pointsman:SendEvent"],"resources":["pointsman:default:*"]}]}' >/dev/null
+admins_have '["admin","no-events"]'
+sends 403 4
+time sudo trainset backup
+[ "$(running | wc -l)" = 4 ] || fail "not all of them run after the backup"
+# Changed after the backup, so the restore has to undo it.
+admins_have '["admin"]'
+sends 202 4
+sudo sh -c "mv $yard/backups/home-*.tar $work/backup.tar && rmdir $yard/backups"
+[ "$(sudo stat -c %u:%a "$work/backup.tar")" = 0:600 ] || fail "others can read the backup"
+tests/type.py "to go on: " home sudo trainset remove --data
+[ ! -e $yard ] && [ ! -e "$settings" ] || fail "something is left"
+sudo trainset restore "$work/backup.tar"
+[ "$(sudo stat -c %u:%a $yard/data/goodshed)" = 65532:700 ] || fail "wrong owner of the data"
+sudo trainset plan | grep -q "Everything is as the file says" || fail "there is something to change"
+# As it was when the backup was made, also in pointsman, which has a copy of the policies of its own.
+sends 403 5
+# And pointsman still hears of what changes now.
+admins_have '["admin"]'
+sends 202 6
 answers 1
 
 step "remove keeps the data and what others made"

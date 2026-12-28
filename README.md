@@ -5,7 +5,7 @@ Part of [marshalyard](https://github.com/marshalyard), a small modular serverles
 A train set comes in one box: put the track together, and it runs. trainset puts marshalyard on one Linux machine with
 one command, and keeps it as one file says.
 
-> **Status: early.** It installs the platform and changes, repairs and removes it. Updates, backups and access from other
+> **Status: early.** It installs the platform and changes, repairs and removes it. Updates and access from other
 > machines come [later](#plan). The [design](https://marshalyard.github.io/docs/design/trainset.html) covers the whole.
 
 ## Use it
@@ -30,6 +30,8 @@ and do the same by hand. Then [run a first function](https://marshalyard.github.
 | `trainset plan` | shows what `up` would change, and changes nothing |
 | `trainset status` | shows version, space used and health of each component. It fails if one is not ready |
 | `trainset token --for <component>` | a token of the owner: for an hour for goodshed, to push with, and else for a minute |
+| `trainset backup` | stops everything for a moment and copies it into one file below `/var/lib/marshalyard/backups/` |
+| `trainset restore <file>` | brings a backup back, where there is no data yet, and starts it |
 | `trainset down` | stops everything until the next `up` |
 | `trainset remove` | removes the containers and generated files, and the settings if nobody changed them. With `--data` also the data, the components' keys and `trainset.yaml`, after you type the installation's name. It names your own files that stay, such as an `env_file` |
 
@@ -82,6 +84,16 @@ checked just before it starts. Then only the components that differ are restarte
 - **Without `sudo`** it works for someone who may use Docker, if `folder` and `TRAINSET_CONFIG` are theirs. The containers
   then run as that user.
 
+## Backups
+
+- **The newest 5 are kept,** or as many as `backup: { keep: … }` says. Files that trainset did not name stay.
+- **A backup holds private keys** and is not encrypted. Only root can read it. It is on the same disk, so copy it elsewhere.
+- **In it** are `trainset.yaml` and what stationmaster, goodshed and pointsman store, with all components' keys. Your own key and
+  each `env_file` are not. roundhouse fetches and compiles its functions again.
+- **A restore replaces nothing.** To go back, make another backup, `trainset remove --data`, and restore the older one. It
+  refuses a backup that newer components wrote.
+- **Events can arrive twice:** what was delivered after the backup is delivered again after a restore.
+
 ## Build it
 
 ```sh
@@ -99,7 +111,7 @@ warning.
 
 1. `up` and `plan`. Working.
 2. An installer that also brings Docker, `status`, `down` and `remove`. Working.
-3. Backups and updates.
+3. Backups, working, and updates.
 4. Access from other machines, with TLS.
 
 ## License

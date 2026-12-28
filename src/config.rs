@@ -23,6 +23,8 @@ pub struct Settings {
     pub name: String,
     /// Everything that the components store, and what is generated for them.
     pub folder: PathBuf,
+    /// How many backups are kept.
+    pub keep: usize,
     /// Those that are wanted, in the order of [`COMPONENTS`].
     pub components: Vec<Component>,
 }
@@ -47,8 +49,14 @@ struct File {
     name: Option<String>,
     folder: Option<PathBuf>,
     open: Option<Value>,
-    backup: Option<Value>,
+    backup: Option<BackupFile>,
     components: Option<BTreeMap<String, Option<ComponentFile>>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BackupFile {
+    keep: Option<usize>,
 }
 
 #[derive(Default, Deserialize)]
@@ -61,6 +69,9 @@ struct ComponentFile {
     env_file: Option<PathBuf>,
     config: Option<Value>,
 }
+
+/// Backups that are kept if the file does not say.
+const KEEP: usize = 5;
 
 pub fn load(text: &str) -> Result<Settings, Errors> {
     let file: File = parse(text)?;
@@ -78,13 +89,12 @@ pub fn load(text: &str) -> Result<Settings, Errors> {
         check.fail("folder", "must be the whole path of a folder");
     }
     // Not silently ignored: someone could rely on them.
-    for (field, is_there) in [
-        ("open", file.open.is_some()),
-        ("backup", file.backup.is_some()),
-    ] {
-        if is_there {
-            check.fail(field, "this version of trainset cannot do that yet");
-        }
+    if file.open.is_some() {
+        check.fail("open", "this version of trainset cannot do that yet");
+    }
+    let keep = file.backup.and_then(|backup| backup.keep).unwrap_or(KEEP);
+    if keep == 0 {
+        check.fail("backup.keep", "must be 1 or more");
     }
 
     let mut given = file.components.unwrap_or_default();
@@ -114,6 +124,7 @@ pub fn load(text: &str) -> Result<Settings, Errors> {
     check.finish(Settings {
         name,
         folder,
+        keep,
         components,
     })
 }
