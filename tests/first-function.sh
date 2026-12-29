@@ -8,26 +8,27 @@ rustup target add wasm32-wasip2
 cargo build --release --target wasm32-wasip2
 cd target/wasm32-wasip2/release
 
-trainset token --for goodshed | sudo docker run --rm -i --network host -v "$PWD:/workspace" \
-  ghcr.io/oras-project/oras:v1.5.0 push --plain-http --username token --password-stdin \
-  --artifact-type application/wasm localhost:8070/default/order-total:v1 \
-  order-total.wasm:application/wasm | tee pushed
-digest=$(sed -n 's/^Digest: //p' pushed)
+yard() {
+  sudo docker run --rm --network host --user "$(id -u):$(id -g)" -v "$PWD:/work:ro" -w /work \
+    -v "$HOME/.config/marshalyard/operator.key:/key:ro" -e STATIONMASTER_KEY=/key \
+    -e STATIONMASTER_ACCOUNT=stationmaster::account/owner \
+    --entrypoint /usr/local/bin/yard ghcr.io/marshalyard/signalbox:0.3.0 "$@"
+}
 
-sudo tee /etc/marshalyard/trainset.yaml <<YAML
-components:
-  roundhouse:
-    config:
-      functions:
-        order-total: { runtime: wasm, component: "goodshed:8070/default/order-total@$digest" }
-  pointsman:
-    config:
-      destinations:
-        order-total: { url: "http://roundhouse:8090/functions/order-total", sign_for: roundhouse }
-      routes: [{ match: { type: "order.*" }, to: [order-total] }]
+cat >shop.yaml <<'YAML'
+kind: Function
+tenant: default
+name: order-total
+runtime: wasm
+code: ./order-total.wasm
+---
+kind: Subscription
+tenant: default
+name: orders
+match: { type: "order.*" }
+to: order-total
 YAML
-sudo trainset plan
-sudo trainset up
+yard apply -f shop.yaml
 
 curl http://localhost:8090/functions/order-total \
   -H "Marshalyard-Token: $(trainset token --for roundhouse)" \
