@@ -64,6 +64,30 @@ pub struct Keys {
     pub signalbox: String,
 }
 
+/// What a component takes from signalbox, unless trainset.yaml says it.
+pub struct FromSignalbox {
+    pub component: &'static str,
+    /// The sections of its config that say the same.
+    sections: &'static [&'static str],
+    /// What to say when they stay in use.
+    kept: &'static str,
+}
+
+pub const FROM_SIGNALBOX: [FromSignalbox; 2] = [
+    FromSignalbox {
+        component: "roundhouse",
+        sections: &["functions", "tenants"],
+        kept: "roundhouse takes its functions from trainset.yaml, so those that are declared with yard \
+               do not run",
+    },
+    FromSignalbox {
+        component: "pointsman",
+        sections: &["destinations", "routes", "tenants"],
+        kept: "pointsman takes its destinations from trainset.yaml, so subscriptions that are declared \
+               with yard do not deliver",
+    },
+];
+
 /// `user` is who the containers run as.
 pub fn generate(settings: &Settings, keys: &Keys, user: Owner) -> Result<Generated, String> {
     let mut set = set()?;
@@ -87,17 +111,16 @@ pub fn generate(settings: &Settings, keys: &Keys, user: Owner) -> Result<Generat
                 (image, version)
             }
         };
-        // roundhouse takes its functions from one place. Those that someone wrote here stay.
-        let is_written = ["functions", "tenants"]
-            .iter()
-            .any(|section| component.config.contains_key(*section));
-        let is_told = name == "roundhouse" && has_signalbox && !is_written;
-        if name == "roundhouse" && has_signalbox && is_written {
-            warnings.push(
-                "roundhouse takes its functions from trainset.yaml, so those that are declared with yard do \
-                 not run"
-                    .into(),
-            );
+        // Where signalbox can say it, the component is told to ask, unless someone wrote it here.
+        let from_signalbox = FROM_SIGNALBOX.iter().find(|one| one.component == name);
+        let from_signalbox = from_signalbox.filter(|_| has_signalbox);
+        let is_written = from_signalbox.is_some_and(|one| {
+            let mut sections = one.sections.iter();
+            sections.any(|section| component.config.contains_key(*section))
+        });
+        let is_told = from_signalbox.is_some() && !is_written;
+        if let Some(one) = from_signalbox.filter(|_| is_written) {
+            warnings.push(one.kept.into());
         }
         let mut config = defaults(name, keys, has_goodshed, is_told);
         merge(&mut config, &component.config);
@@ -175,14 +198,15 @@ fn defaults(name: &str, keys: &Keys, has_goodshed: bool, is_told: bool) -> Map<S
         let stationmaster = json!({ "url": "http://stationmaster:8060", "public_key": key });
         config.insert("stationmaster".into(), stationmaster);
     }
+    if is_told {
+        let key = &keys.signalbox;
+        let signalbox = json!({ "url": "http://signalbox:8050", "public_key": key });
+        config.insert("signalbox".into(), signalbox);
+    }
     match name {
+        // What is not told is written out, as they refuse a file that only forgot it.
         "roundhouse" => {
-            if is_told {
-                let key = &keys.signalbox;
-                let signalbox = json!({ "url": "http://signalbox:8050", "public_key": key });
-                config.insert("signalbox".into(), signalbox);
-            } else {
-                // Written out, as it refuses a file that only forgot them.
+            if !is_told {
                 config.insert("functions".into(), json!({}));
             }
             if has_goodshed {
@@ -191,7 +215,7 @@ fn defaults(name: &str, keys: &Keys, has_goodshed: bool, is_told: bool) -> Map<S
                 config.insert("registries".into(), registries);
             }
         }
-        "pointsman" => {
+        "pointsman" if !is_told => {
             config.insert("destinations".into(), json!({}));
             config.insert("routes".into(), json!([]));
         }

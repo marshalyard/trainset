@@ -44,20 +44,21 @@ from Arch or Ubuntu. You see the commands first. They are those of
 shows them. It adds nobody to the group `docker`, as that is [the same as giving them root](https://docs.docker.com/engine/security/).
 `remove` leaves Docker.
 
-## Declare functions
+## Declare functions and subscriptions
 
-`yard` pushes the code of a function to goodshed and declares the function, without touching `trainset.yaml`. It is
-in the image of signalbox:
+`yard` declares functions, and subscriptions that say which events each one gets, without touching
+`trainset.yaml`. It also pushes the code of a function to goodshed. It is in the image of signalbox:
 
 ```sh
 yard() {
   sudo docker run --rm --network host --user "$(id -u):$(id -g)" -v "$PWD:/work:ro" -w /work \
     -v "$HOME/.config/marshalyard/operator.key:/key:ro" -e STATIONMASTER_KEY=/key \
     -e STATIONMASTER_ACCOUNT=stationmaster::account/owner \
-    --entrypoint /usr/local/bin/yard ghcr.io/marshalyard/signalbox:0.2.0 "$@"
+    --entrypoint /usr/local/bin/yard ghcr.io/marshalyard/signalbox:0.3.0 "$@"
 }
 yard apply -f resize.yaml
 yard get function
+yard get subscription
 ```
 
 ```yaml
@@ -66,13 +67,26 @@ tenant: default
 name: resize
 runtime: wasm
 code: ./resize.wasm            # next to this file, in the folder where you run `yard`
+---
+kind: Subscription
+tenant: default
+name: images-to-resize
+match: { type: "image.*" }     # which events
+to: resize                     # a function of the same tenant
 ```
 
+- **It takes a few seconds** until the platform runs what you declared. Until then an event that no subscription
+  matches gets `422`, or `404` in a tenant other than `default` that has none yet.
+- **Delete the subscription before its function,** with `yard delete subscription/images-to-resize`. A function that one
+  delivers to cannot be deleted.
 - **One place for functions.** If `components.roundhouse.config` has `functions` or `tenants`, roundhouse runs those
   and none of `yard`'s, and `up` says so. To move over, declare them with `yard` and take them out of the file.
+- **One place for subscriptions.** If `components.pointsman.config` has `destinations`, `routes` or `tenants`,
+  pointsman delivers as those say and by none of `yard`'s subscriptions, and `up` says so. To move over, declare the
+  subscriptions with `yard`, then take these out of the file. Events that still wait go to the subscription with the
+  name of their destination. If some wait for one that has no subscription, pointsman does not start, and says so.
 - **A variable** that a function names as `${API_KEY}` in tenant `shop` is `TENANT_SHOP__API_KEY` in the `env_file` of
   roundhouse.
-- Events still find a function through `pointsman.config` of the file.
 
 ## The file
 
@@ -88,8 +102,8 @@ components:
 ```
 
 - **Sections are merged** with what trainset sets. Anything else, lists included, replaces it.
-- **Some things are trainset's to decide:** `server.listen`, `storage.path`, `stationmaster` and `signalbox` of
-  roundhouse. Use `port` and `folder` instead. Of `stationmaster`, only `max_age` can be set.
+- **Some things are trainset's to decide:** `server.listen`, `storage.path`, `stationmaster`, and `signalbox` of
+  pointsman and roundhouse. Use `port` and `folder` instead. Of `stationmaster`, only `max_age` can be set.
 - **Secrets** go in an `env_file` that nobody else can read, and `config` names them as `${NAME}`.
 - **`enabled: false`** leaves a component out. Its data stays.
 

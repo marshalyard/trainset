@@ -7,6 +7,8 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use telegraph::config::{parse, size, Check, Errors};
 
+use crate::generate::FROM_SIGNALBOX;
+
 /// Each component with its port, in the order in which they start.
 pub const COMPONENTS: [(&str, u16); 5] = [
     ("stationmaster", 8060),
@@ -166,7 +168,8 @@ fn component(
         }
     };
     decided_here(check, at, &config);
-    if name == "roundhouse" && config.contains_key("signalbox") {
+    let is_connected = FROM_SIGNALBOX.iter().any(|one| one.component == name);
+    if is_connected && config.contains_key("signalbox") {
         let problem = "trainset decides this, as it connects the components";
         check.fail(&format!("{at}.config.signalbox"), problem);
     }

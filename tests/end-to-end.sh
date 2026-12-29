@@ -19,10 +19,10 @@ fail() {
   exit 1
 }
 step() { echo; echo "== $1"; }
-# What roundhouse counted since it started.
+# What roundhouse counted for a function since it started.
 calls() {
   curl -s http://127.0.0.1:8090/metrics |
-    sed -n 's/^roundhouse_calls_total{tenant="default",function="order-total",result="ok"} //p'
+    sed -n "s/^roundhouse_calls_total{tenant=\"default\",function=\"${1:-order-total}\",result=\"ok\"} //p"
 }
 send() {
   curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/events \
@@ -32,10 +32,10 @@ send() {
 }
 answers() {
   for _ in $(seq 60); do
-    [ "$(calls)" = "$1" ] && return
+    [ "$(calls "${2:-}")" = "$1" ] && return
     sleep 1
   done
-  fail "the function was called '$(calls)' times and not $1"
+  fail "the function was called '$(calls "${2:-}")' times and not $1"
 }
 # The owner changes what stationmaster knows about the tenant `default`.
 station() {
@@ -116,9 +116,9 @@ grep -q "202 Accepted" "$work/said" || fail "the event was not accepted"
 answers 2
 sudo trainset status
 
-step "a function that is declared with yard"
+step "a function and a subscription that are declared with yard"
 # As in the README.
-image=ghcr.io/marshalyard/signalbox:0.2.0
+image=ghcr.io/marshalyard/signalbox:0.3.0
 yard() {
   sudo docker run --rm --network host --user "$(id -u):$(id -g)" -v "$PWD:/work:ro" -w /work \
     -v "$HOME/.config/marshalyard/operator.key:/key:ro" -e STATIONMASTER_KEY=/key \
@@ -127,11 +127,24 @@ yard() {
 }
 grep -q "version: ${image##*:}" set.yaml || fail "this test has another yard than the set"
 sudo cp "$settings" "$work/written.yaml"
-sudo sed -i '/^  roundhouse:/,/order-total:/d' "$settings"
+# Without what the file says of functions and events, both come from signalbox.
+echo '{}' | sudo tee "$settings" >/dev/null
 sudo trainset up
 # `yard` pushes the file.
 cp "$work/roundhouse/examples/order-total/target/wasm32-wasip2/release/order-total.wasm" "$work/declared.wasm"
-printf 'kind: Function\ntenant: default\nname: declared\nruntime: wasm\ncode: ./declared.wasm\n' >"$work/declared.yaml"
+cat >"$work/declared.yaml" <<'YAML'
+kind: Function
+tenant: default
+name: declared
+runtime: wasm
+code: ./declared.wasm
+---
+kind: Subscription
+tenant: default
+name: orders
+match: { type: "order.*" }
+to: declared
+YAML
 chmod 755 "$work"
 chmod 644 "$work/declared.yaml" "$work/declared.wasm"
 (cd "$work" && yard apply -f declared.yaml) || fail "yard could not declare it"
@@ -147,7 +160,11 @@ for _ in $(seq 30); do
   sleep 1
 done
 [ -n "$answered" ] || fail "the declared function did not answer"
-(cd "$work" && yard delete function/declared) || fail "yard could not delete it"
+# Until pointsman hears of the subscription, nothing matches the event.
+sends 202 declared-1
+answers 2 declared
+(cd "$work" && yard delete subscription/orders) || fail "yard could not delete the subscription"
+(cd "$work" && yard delete function/declared) || fail "yard could not delete the function"
 sudo cp "$work/written.yaml" "$settings"
 sudo trainset up
 answers 0

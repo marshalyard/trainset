@@ -179,8 +179,9 @@ def check(name, path):
     config = json.loads(Path(path).read_text())
     if "nonsense" in config:
         fail("unknown field `nonsense`")
-    functions = [] if "signalbox" in config else ["functions"]
-    for needed in {"roundhouse": functions, "pointsman": ["destinations", "routes"]}.get(name, []):
+    # With signalbox, it says what these would.
+    said_there = {"roundhouse": ["functions"], "pointsman": ["destinations", "routes"]}.get(name, [])
+    for needed in [] if "signalbox" in config else said_there:
         if config.get(needed) is None:
             fail(f"{needed}: is missing")
     if config.get("functions"):

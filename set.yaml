@@ -7,11 +7,11 @@ goodshed:
   version: 0.6.1
   digest: sha256:b7a8d57e3a0e4aaed79656ff656719ea60b0fe94bbb75823e58a0f4a07467c5a
 signalbox:
-  version: 0.2.0
-  digest: sha256:02cdef3fd2bd59c388165330e9e092d0d9f555537891e43980c004a9bc3fcba0
+  version: 0.3.0
+  digest: sha256:b70d48894df44e7d9706a3f89d440989f3773f3264cd23ecf486a995459d43d3
 roundhouse:
   version: 0.12.0
   digest: sha256:05f5f71a342b0d3b7df3e0f630481e3f1ab486116ae0e03886cdb512582cbd27
 pointsman:
-  version: 0.7.1
-  digest: sha256:81079ec9531441cedc271e2594afbc8c0362ee8bb95dc21cc4a2b7f075e5bd28
+  version: 0.8.0
+  digest: sha256:f78566336209da919face396b0ce2de39fbe023c4c36e60785b07ec298c0551f

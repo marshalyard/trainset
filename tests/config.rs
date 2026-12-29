@@ -156,14 +156,6 @@ fn how_old_the_policies_may_be_can_be_set() {
 }
 
 #[test]
-fn an_empty_platform_says_that_it_is_empty() {
-    let made = made("");
-    assert!(made.warnings.is_empty());
-    assert_eq!(config(&made, "pointsman")["destinations"], json!({}));
-    assert_eq!(config(&made, "pointsman")["routes"], json!([]));
-}
-
-#[test]
 fn roundhouse_takes_its_functions_from_signalbox_or_from_the_file() {
     let told = made("");
     let roundhouse = config(&told, "roundhouse");
@@ -203,6 +195,55 @@ fn roundhouse_takes_its_functions_from_signalbox_or_from_the_file() {
     refused(
         "{ components: { roundhouse: { config: { signalbox: { url: 'http://a' } } } } }",
         &["roundhouse.config.signalbox: trainset decides this"],
+    );
+}
+
+#[test]
+fn pointsman_takes_its_destinations_from_signalbox_or_from_the_file() {
+    let told = made("");
+    let pointsman = config(&told, "pointsman");
+    let there = json!({"url": "http://signalbox:8050", "public_key": "cd34"});
+    assert_eq!(pointsman["signalbox"], there);
+    // It refuses both at once.
+    assert!(pointsman["destinations"].is_null());
+    assert!(pointsman["routes"].is_null());
+    assert!(told.warnings.is_empty());
+
+    // Limits are not said by yard, so they leave it told.
+    let limited = made("{ components: { pointsman: { config: { limits: {} } } } }");
+    assert_eq!(config(&limited, "pointsman")["signalbox"], there);
+
+    // Those that someone wrote go on being delivered to, also after an upgrade.
+    for written in [
+        "destinations: {}",
+        "routes: []",
+        "destinations: { a: { url: 'http://a' } }, routes: [{ match: { type: t }, to: [a] }]",
+        "tenants: { shop: { destinations: {}, routes: [] } }",
+    ] {
+        let made = made(&format!(
+            "{{ components: {{ pointsman: {{ config: {{ {written} }} }} }} }}"
+        ));
+        let pointsman = config(&made, "pointsman");
+        assert!(pointsman["signalbox"].is_null(), "{written}");
+        // It refuses a file that only forgot them.
+        assert!(pointsman["destinations"].is_object(), "{written}");
+        assert!(pointsman["routes"].is_array(), "{written}");
+        let warnings = made.warnings.join("\n");
+        assert!(
+            warnings.contains("subscriptions that are declared with yard do not"),
+            "{written}: {warnings}"
+        );
+    }
+
+    let without = made("{ components: { signalbox: { enabled: false } } }");
+    let pointsman = config(&without, "pointsman");
+    assert!(pointsman["signalbox"].is_null());
+    assert_eq!(pointsman["destinations"], json!({}));
+    assert_eq!(pointsman["routes"], json!([]));
+    assert!(without.warnings.is_empty());
+    refused(
+        "{ components: { pointsman: { config: { signalbox: { url: 'http://a' } } } } }",
+        &["pointsman.config.signalbox: trainset decides this"],
     );
 }
 
