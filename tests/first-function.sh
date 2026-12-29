@@ -12,7 +12,7 @@ yard() {
   sudo docker run --rm --network host --user "$(id -u):$(id -g)" -v "$PWD:/work:ro" -w /work \
     -v "$HOME/.config/marshalyard/operator.key:/key:ro" -e STATIONMASTER_KEY=/key \
     -e STATIONMASTER_ACCOUNT=stationmaster::account/owner \
-    --entrypoint /usr/local/bin/yard ghcr.io/marshalyard/signalbox:0.3.0 "$@"
+    --entrypoint /usr/local/bin/yard ghcr.io/marshalyard/signalbox:0.5.0 "$@"
 }
 
 cat >shop.yaml <<'YAML'
@@ -40,3 +40,8 @@ curl -i http://localhost:8080/events \
   -d '{"items":[{"price":5,"quantity":2}]}'
 
 curl -s http://localhost:8090/metrics | grep roundhouse_calls_total
+
+# Whoever reads the page takes this long to get here: the components say how they are every 15 s.
+sleep 30
+yard status
+yard usage

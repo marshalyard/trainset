@@ -118,6 +118,11 @@ grep -A1 '^signalbox:' set.yaml | grep -qx "  version: $version" || fail "the pa
 grep -q '{"total":10}' "$work/said" || fail "the function did not answer"
 grep -q "202 Accepted" "$work/said" || fail "the event was not accepted"
 answers 2
+# `yard status` fails unless every component is ready. The page ends with what was used.
+grep -Eq "^function/order-total +2 calls, 0 failed, 0 throttled, " "$work/said" || fail "the calls were not counted"
+grep -Eq "^subscription/orders +1 delivered, 0 failed attempts, 0 dead-lettered" "$work/said" ||
+  fail "the delivery was not counted"
+grep -Eq "^events received +1$" "$work/said" || fail "the event was not counted"
 sudo trainset status
 
 step "nobody else can reach it"
@@ -242,6 +247,9 @@ sudo trainset status
 version=$(sed -n '/^signalbox:/{n;s/.*version: //p;}' set.yaml)
 # The function is still there, and now events can reach it.
 (cd "$order" && yard "$version" apply -f shop.yaml) || fail "yard could not subscribe after the update"
+# The new versions say how they are, to a signalbox that has taken over the database of the old one.
+for _ in $(seq 60); do yard "$version" status >/dev/null 2>&1 && break; sleep 1; done
+yard "$version" status || fail "not every component is ready after the update"
 [ "$(send 7)" = 202 ] || fail "the event was not accepted after the update"
 answers 1
 sudo env TRAINSET_DOWNLOAD="$TRAINSET_DOWNLOAD" trainset update | grep -q "Everything is up to date" ||
