@@ -1,19 +1,21 @@
 //! trainset: marshalyard on one Linux machine, with one command.
 
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 use std::time::Duration;
 
 use tokio::runtime::{Builder, Runtime};
 
 use trainset::config::{self, Settings};
 use trainset::platform::{token, Me};
-use trainset::{backup, docker, files, install, manage, up};
+use trainset::{backup, docker, files, install, manage, up, update};
 
 const USAGE: &str = "usage:
   trainset up       make the platform as the file says; also changes and repairs it
   trainset plan     show what `up` would change, and change nothing
   trainset status   show how each component is
+  trainset update   get the newest trainset, back up, and then `up`
   trainset token --for <component>
                     a token of the owner, for signing in at goodshed or for one request
   trainset backup   stop everything for a moment, and copy it into one file
@@ -46,6 +48,7 @@ fn main() -> ExitCode {
             Ok(false) => return ExitCode::FAILURE,
             Err(problem) => Err(problem),
         },
+        ["update"] => run_update(),
         ["token", "--for", component] => {
             let token = Me::find(&env).and_then(|me| token(&me, component));
             token.map(|token| println!("{token}"))
@@ -125,6 +128,39 @@ fn run_backup() -> Result<(), String> {
         println!("{} is not in it.", secrets.display());
     }
     Ok(())
+}
+
+fn run_update() -> Result<(), String> {
+    let (path, me) = (path(), Me::find(&env)?);
+    let settings = load(&path)?;
+    if !settings.folder.join("data").exists() {
+        return Err("nothing is installed here yet; `trainset up` installs it".into());
+    }
+    let own = env!("CARGO_PKG_VERSION");
+    let from = env("TRAINSET_DOWNLOAD").unwrap_or_else(|| update::LATEST.into());
+    let program = std::env::current_exe().map_err(|problem| problem.to_string())?;
+    let stage = settings.folder.join("updating");
+    if let Some(new) = update::program(&stage, &from, &program, own)? {
+        println!("trainset {own} -> {new}\n");
+        // The new one knows its set, so it does the rest.
+        let problem = Command::new(&program).arg("update").exec();
+        return Err(files::at(&program, &problem));
+    }
+    let (plan, _) = up::plan(&settings, &me)?;
+    if plan.is_empty() {
+        println!("Everything is up to date: trainset {own}.");
+        return Ok(());
+    }
+    println!("{plan}");
+    let (kept, _) = backup::copy(&settings, &path)?;
+    let kept = kept.display();
+    println!("The data from before is in {kept}\n");
+    run_up().map_err(|problem| {
+        format!(
+            "{problem}\n\nThe data from before the update is in {kept}. Read `Updating` in trainset's README before \
+             you restore it."
+        )
+    })
 }
 
 fn run_remove(with_data: bool) -> Result<(), String> {

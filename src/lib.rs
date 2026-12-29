@@ -10,3 +10,4 @@ pub mod manage;
 pub mod platform;
 pub mod station;
 pub mod up;
+pub mod update;

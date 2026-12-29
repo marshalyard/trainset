@@ -218,4 +218,32 @@ grep "/etc/marshalyard/own.env is still there" "$work/said"
 [ -e "$HOME/.config/marshalyard/operator.key" ] || fail "the key of its owner is gone"
 sudo docker volume inspect beside >/dev/null || fail "it removed a volume"
 
+step "an update from an older release, with a function in it"
+# Its set has an older signalbox, which knows no subscriptions, and pointsman does not listen to it yet.
+older=https://github.com/marshalyard/trainset/releases/download/v0.5.0
+curl -fsSL "$older/install.sh" | TRAINSET_DOWNLOAD=$older sh
+yard() {
+  sudo docker run --rm --network host --user "$(id -u):$(id -g)" -v "$PWD:/work:ro" -w /work \
+    -v "$HOME/.config/marshalyard/operator.key:/key:ro" -e STATIONMASTER_KEY=/key \
+    -e STATIONMASTER_ACCOUNT=stationmaster::account/owner \
+    --entrypoint /usr/local/bin/yard "ghcr.io/marshalyard/signalbox:$1" "${@:2}"
+}
+order=$work/roundhouse/examples/order-total/target/wasm32-wasip2/release
+sed '/^---$/,$d' "$order/shop.yaml" >"$order/function.yaml"
+(cd "$order" && yard 0.2.0 apply -f function.yaml) || fail "the older release could not declare it"
+# The program of this release, as `update` would put it in place.
+tar -xzf "$release"/trainset-*-"$(uname -m)"-linux.tar.gz -C "$work" --strip-components 1
+sudo install -m 0755 "$work/trainset" /usr/local/bin/trainset
+sudo env TRAINSET_DOWNLOAD="$TRAINSET_DOWNLOAD" trainset update | tee "$work/said"
+grep -q "instead of 0.2.0" "$work/said" || fail "signalbox was not updated"
+grep -q "The data from before is in $yard/backups/" "$work/said" || fail "there was no backup"
+sudo trainset status
+version=$(sed -n '/^signalbox:/{n;s/.*version: //p;}' set.yaml)
+# The function is still there, and now events can reach it.
+(cd "$order" && yard "$version" apply -f shop.yaml) || fail "yard could not subscribe after the update"
+[ "$(send 7)" = 202 ] || fail "the event was not accepted after the update"
+answers 1
+sudo env TRAINSET_DOWNLOAD="$TRAINSET_DOWNLOAD" trainset update | grep -q "Everything is up to date" ||
+  fail "a second update changed something"
+
 echo; echo "ok"

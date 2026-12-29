@@ -80,7 +80,7 @@ pub fn at(path: &Path, problem: &io::Error) -> String {
     format!("{}: {problem}{help}", path.display())
 }
 
-pub fn sha256(text: &str) -> String {
-    let digits = Sha256::digest(text.as_bytes());
+pub fn sha256(text: impl AsRef<[u8]>) -> String {
+    let digits = Sha256::digest(text.as_ref());
     digits.iter().map(|byte| format!("{byte:02x}")).collect()
 }

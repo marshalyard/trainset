@@ -18,6 +18,7 @@ use crate::manage::{delete, in_reverse, size, used};
 use crate::platform::{Me, Place};
 use crate::station::Web;
 use crate::up::{is_the_same, LEAST_FREE};
+use crate::update::number;
 
 /// Of the file. Another one could mean something that this version does not know.
 const FORMAT: u32 = 1;
@@ -32,12 +33,24 @@ struct About {
     versions: std::collections::BTreeMap<String, String>,
 }
 
-/// Stops what runs, copies it, and starts it again. Gives the file.
+/// Stops what runs, copies it, starts it again, and waits until it is ready. Gives the file.
 pub async fn backup(
     settings: &Settings,
     file: &Path,
     patience: Duration,
 ) -> Result<PathBuf, String> {
+    let (done, stopped) = copy(settings, file)?;
+    let web = Web::new()?;
+    for component in &settings.components {
+        if stopped.iter().any(|name| name == component.name) {
+            web.ready(component.name, component.port, patience).await?;
+        }
+    }
+    Ok(done)
+}
+
+/// The same without the wait, for whoever starts them anew anyway. Also gives which were stopped for the copy.
+pub fn copy(settings: &Settings, file: &Path) -> Result<(PathBuf, Vec<String>), String> {
     let docker = Docker::new(project(&settings.name))?;
     let place = Place::new(settings);
     let containers = docker.containers()?;
@@ -94,13 +107,8 @@ pub async fn backup(
     fs::rename(&new, &done).map_err(|problem| files::at(&done, &problem))?;
     delete(&stage)?;
     prune(&backups, &settings.name, settings.keep)?;
-    let web = Web::new()?;
-    for component in &settings.components {
-        if running.contains(&component.name) {
-            web.ready(component.name, component.port, patience).await?;
-        }
-    }
-    Ok(done)
+    let running = running.into_iter().map(|name| name.to_string()).collect();
+    Ok((done, running))
 }
 
 /// Deletes all but the newest backups of this installation. Other files stay.
@@ -259,12 +267,6 @@ fn in_the_way(what: &str) -> String {
         "{what}, and a restore replaces nothing. `trainset backup` keeps what is there, and `trainset remove \
          --data` then makes room"
     )
-}
-
-/// A version as numbers, to compare. One that is not made of numbers is the oldest.
-fn number(version: &str) -> Vec<u64> {
-    let parts = version.split('.').map(str::parse);
-    parts.collect::<Result<_, _>>().unwrap_or_default()
 }
 
 /// One of the small files in a backup.

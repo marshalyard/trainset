@@ -30,6 +30,7 @@ with each other, and waits until each is ready.
 | `trainset up` | makes the platform as the file says: installs, changes and repairs. Doing it again changes nothing |
 | `trainset plan` | shows what `up` would change, and changes nothing |
 | `trainset status` | shows version, space used and health of each component. It fails if one is not ready |
+| `trainset update` | gets the newest trainset, backs up, and then does what `up` does. [Updating](#updating) says more |
 | `trainset token --for <component>` | a token of the owner: for an hour for goodshed, to push with, and else for a minute |
 | `trainset backup` | stops everything for a moment and copies it into one file below `/var/lib/marshalyard/backups/` |
 | `trainset restore <file>` | brings a backup back, where there is no data yet, and starts it |
@@ -128,6 +129,24 @@ checked just before it starts. Then only the components that differ are restarte
 - **You are the account** `stationmaster::account/owner`: an operator, and an admin of the tenant `default`.
 - **Without `sudo`** it works for someone who may use Docker, if `folder` and `TRAINSET_CONFIG` are theirs. The containers
   then run as that user.
+
+## Updating
+
+```sh
+sudo trainset update
+```
+
+A release of trainset names one version of each component, tested together. `update` puts the newest program in place of
+the old one, after comparing its checksum. If that changes anything, it shows what, makes a backup, and restarts the
+components one after the other, stationmaster first. If there is nothing to change, nothing is restarted.
+
+- **It does not go back by itself.** If a component does not become ready, it stops there, shows that component's log,
+  and leaves those after it as they are. Running `update` again goes on.
+- **To go back,** you need the trainset that made the backup: the version that `update` printed before the `->`. Install
+  it with `install.sh`, which `TRAINSET_DOWNLOAD=https://github.com/marshalyard/trainset/releases/download/v<version>`
+  points at that release. Then `sudo trainset remove --data` and `sudo trainset restore <file>`. What happened after
+  the backup is lost.
+- **The first time,** from a trainset that has no `update` yet, run `install.sh` again instead.
 
 ## Backups
 
