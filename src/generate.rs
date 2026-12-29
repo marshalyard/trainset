@@ -245,6 +245,8 @@ fn service(component: &Component, image: &str, settings: &Settings, user: Owner)
         "user": format!("{}:{}", user.0, user.1),
         "restart": "unless-stopped",
         "stop_grace_period": "30s",
+        // Each connection is an open file, and Docker's usual 1024 is soon reached.
+        "ulimits": { "nofile": 65536 },
         "read_only": true,
         "cap_drop": ["ALL"],
         "security_opt": ["no-new-privileges:true"],

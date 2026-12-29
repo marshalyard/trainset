@@ -108,6 +108,7 @@ time tests/type.py "[y/N] " y sh -c "$piped"
 [ "$(running | wc -l)" = 5 ] || fail "not all of them run"
 grep -q "^# name: home" "$settings" || fail "there is no file with the settings"
 [ "$(sudo docker inspect --format '{{.Config.StopTimeout}}' marshalyard-home-pointsman-1)" = 30 ] || fail "too little time to stop"
+if sudo docker logs marshalyard-home-pointsman-1 2>&1 | grep "limit on open files"; then fail "too few open files"; fi
 
 step "the first function, declared with yard"
 # The page names the version of yard, which has to be the one of the set.

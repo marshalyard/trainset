@@ -265,6 +265,8 @@ fn containers_are_shut_in() {
         assert_eq!(service["read_only"], true);
         assert_eq!(service["cap_drop"], json!(["ALL"]));
         assert_eq!(service["logging"]["driver"], "local");
+        // Docker's usual 1024 would let pointsman serve only 480 connections at once.
+        assert_eq!(service["ulimits"]["nofile"], 65536);
         assert_eq!(service["volumes"][0]["read_only"], true);
         // Compose would take `$b` for a variable.
         let data = format!("/a$$b/data/{name}");
