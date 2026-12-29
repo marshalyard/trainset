@@ -118,7 +118,7 @@ sudo trainset status
 
 step "a function that is declared with yard"
 # As in the README.
-image=ghcr.io/marshalyard/signalbox:0.1.0
+image=ghcr.io/marshalyard/signalbox:0.2.0
 yard() {
   sudo docker run --rm --network host --user "$(id -u):$(id -g)" -v "$PWD:/work:ro" -w /work \
     -v "$HOME/.config/marshalyard/operator.key:/key:ro" -e STATIONMASTER_KEY=/key \
@@ -127,13 +127,13 @@ yard() {
 }
 grep -q "version: ${image##*:}" set.yaml || fail "this test has another yard than the set"
 sudo cp "$settings" "$work/written.yaml"
-digest=$(sed -n 's/^Digest: //p' "$work/roundhouse/examples/order-total/target/wasm32-wasip2/release/pushed")
 sudo sed -i '/^  roundhouse:/,/order-total:/d' "$settings"
 sudo trainset up
-printf 'kind: Function\ntenant: default\nname: declared\nruntime: wasm\ncode: order-total@%s\n' "$digest" \
-  >"$work/declared.yaml"
+# `yard` pushes the file.
+cp "$work/roundhouse/examples/order-total/target/wasm32-wasip2/release/order-total.wasm" "$work/declared.wasm"
+printf 'kind: Function\ntenant: default\nname: declared\nruntime: wasm\ncode: ./declared.wasm\n' >"$work/declared.yaml"
 chmod 755 "$work"
-chmod 644 "$work/declared.yaml"
+chmod 644 "$work/declared.yaml" "$work/declared.wasm"
 (cd "$work" && yard apply -f declared.yaml) || fail "yard could not declare it"
 # roundhouse takes a moment to fetch and prepare it.
 answered=

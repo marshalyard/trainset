@@ -46,15 +46,15 @@ shows them. It adds nobody to the group `docker`, as that is [the same as giving
 
 ## Declare functions
 
-A function whose code is in goodshed can be declared with `yard`, without touching `trainset.yaml`. `yard` is in the
-image of signalbox:
+`yard` pushes the code of a function to goodshed and declares the function, without touching `trainset.yaml`. It is
+in the image of signalbox:
 
 ```sh
 yard() {
   sudo docker run --rm --network host --user "$(id -u):$(id -g)" -v "$PWD:/work:ro" -w /work \
     -v "$HOME/.config/marshalyard/operator.key:/key:ro" -e STATIONMASTER_KEY=/key \
     -e STATIONMASTER_ACCOUNT=stationmaster::account/owner \
-    --entrypoint /usr/local/bin/yard ghcr.io/marshalyard/signalbox:0.1.0 "$@"
+    --entrypoint /usr/local/bin/yard ghcr.io/marshalyard/signalbox:0.2.0 "$@"
 }
 yard apply -f resize.yaml
 yard get function
@@ -65,7 +65,7 @@ kind: Function
 tenant: default
 name: resize
 runtime: wasm
-code: resize@sha256:4b1d…      # pushed to localhost:8070/default/resize
+code: ./resize.wasm            # next to this file, in the folder where you run `yard`
 ```
 
 - **One place for functions.** If `components.roundhouse.config` has `functions` or `tenants`, roundhouse runs those

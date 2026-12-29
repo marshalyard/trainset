@@ -7,8 +7,8 @@ goodshed:
   version: 0.6.1
   digest: sha256:b7a8d57e3a0e4aaed79656ff656719ea60b0fe94bbb75823e58a0f4a07467c5a
 signalbox:
-  version: 0.1.0
-  digest: sha256:35f2ffa46d32079a5d88ed3c5e72ed167892f1c8ef84bbf7baea686e9d32e39a
+  version: 0.2.0
+  digest: sha256:02cdef3fd2bd59c388165330e9e092d0d9f555537891e43980c004a9bc3fcba0
 roundhouse:
   version: 0.12.0
   digest: sha256:05f5f71a342b0d3b7df3e0f630481e3f1ab486116ae0e03886cdb512582cbd27
