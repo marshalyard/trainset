@@ -55,7 +55,7 @@ yard() {
   sudo docker run --rm --network host --user "$(id -u):$(id -g)" -v "$PWD:/work:ro" -w /work \
     -v "$HOME/.config/marshalyard/operator.key:/key:ro" -e STATIONMASTER_KEY=/key \
     -e STATIONMASTER_ACCOUNT=stationmaster::account/owner \
-    --entrypoint /usr/local/bin/yard ghcr.io/marshalyard/signalbox:0.5.0 "$@"
+    --entrypoint /usr/local/bin/yard ghcr.io/marshalyard/signalbox:0.6.0 "$@"
 }
 yard apply -f resize.yaml
 yard get function
@@ -131,6 +131,22 @@ checked just before it starts. Then only the components that differ are restarte
 - **You are the account** `stationmaster::account/owner`: an operator, and an admin of the tenant `default`.
 - **Without `sudo`** it works for someone who may use Docker, if `folder` and `TRAINSET_CONFIG` are theirs. The containers
   then run as that user.
+
+## Deleting a tenant
+
+`stationmaster delete tenant shop` removes a tenant with its functions, subscriptions, code, waiting events and usage,
+and asks you to type the name first. It cannot be taken back, except by restoring a backup, and the name cannot be used
+again. It is in the image of stationmaster:
+
+```sh
+sudo docker run --rm --interactive --network host --user "$(id -u):$(id -g)" \
+  -v "$HOME/.config/marshalyard/operator.key:/key:ro" -e STATIONMASTER_KEY=/key \
+  -e STATIONMASTER_ACCOUNT=stationmaster::account/owner \
+  ghcr.io/marshalyard/stationmaster:0.5.0 delete tenant shop
+```
+
+What you wrote into a file stays: variables that start with `TENANT_SHOP__`, and functions or destinations of the
+tenant in `trainset.yaml`. `default` cannot be deleted.
 
 ## Updating
 

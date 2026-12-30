@@ -255,4 +255,49 @@ answers 1
 sudo env TRAINSET_DOWNLOAD="$TRAINSET_DOWNLOAD" trainset update | grep -q "Everything is up to date" ||
   fail "a second update changed something"
 
+step "deleting a tenant removes what it had, and nothing of another"
+owner() {
+  curl -sf -o /dev/null -X "$1" "http://127.0.0.1:8060/v1/$2" \
+    -H "Marshalyard-Token: $(trainset token --for stationmaster)" ${3:+-d "$3"}
+}
+shop_send() {
+  curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/tenants/shop/events \
+    -H "Marshalyard-Token: $(trainset token --for pointsman)" -H 'content-type: application/json' \
+    -H 'ce-specversion: 1.0' -H "ce-id: $1" -H 'ce-source: /shop' -H 'ce-type: order.created' -d "$2"
+}
+# What is kept on disk for the tenant `shop`.
+kept() {
+  sudo find $yard/data -path "$yard/data/goodshed/tenants/shop" -o -path "$yard/data/pointsman/*/shop@*"
+}
+owner PUT tenant/shop '{}'
+sed 's/tenant: default/tenant: shop/' "$order/shop.yaml" >"$order/tenant-shop.yaml"
+for _ in $(seq 30); do (cd "$order" && yard "$version" apply -f tenant-shop.yaml) && break; sleep 1; done
+# One that the function takes, and one that it fails on, which pointsman keeps to try again.
+for _ in $(seq 60); do code=$(shop_send 1 '{"items":[]}') && [ "$code" = 202 ] && break; sleep 1; done
+[ "$code" = 202 ] || fail "an event for the tenant got $code"
+[ "$(shop_send 2 'not an order')" = 202 ] || fail "the event that will fail was not accepted"
+for _ in $(seq 60); do
+  # Its code, and the files of its destination.
+  { kept | grep -q goodshed && kept | grep -Eq '/(retry|dead)/shop@'; } && break
+  sleep 1
+done
+kept | grep -q goodshed || fail "goodshed keeps nothing of the tenant"
+kept | grep -Eq '/(retry|dead)/shop@' || fail "pointsman keeps nothing of the tenant"
+
+stationmaster=$(sed -n '/^stationmaster:/{n;s/.*version: //p;}' "$here/set.yaml")
+echo shop | timeout 180 sudo docker run --rm --interactive --network host --user "$(id -u):$(id -g)" \
+  -v "$HOME/.config/marshalyard/operator.key:/key:ro" -e STATIONMASTER_KEY=/key \
+  -e STATIONMASTER_ACCOUNT=stationmaster::account/owner \
+  "ghcr.io/marshalyard/stationmaster:$stationmaster" delete tenant shop | tee "$work/said" ||
+  fail "the tenant was not deleted"
+grep -q "^deleted      shop$" "$work/said" || fail "it does not say that the tenant is deleted"
+[ -z "$(kept)" ] || fail "something of the tenant is left: $(kept)"
+[ "$(shop_send 3 '{"items":[]}')" != 202 ] || fail "an event for the deleted tenant was accepted"
+if owner PUT tenant/shop '{}'; then fail "the name was used again"; fi
+(cd "$order" && yard "$version" get function --tenant default) | grep -q order-total ||
+  fail "the function of another tenant is gone"
+[ "$(send 8)" = 202 ] || fail "an event of another tenant was not accepted"
+answers 2
+sudo trainset status
+
 echo; echo "ok"
