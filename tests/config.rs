@@ -356,3 +356,12 @@ fn backups_leave_the_logs_out_unless_asked() {
     assert!(!load("").unwrap().backs_up_logs);
     assert!(load("{ backup: { logs: true } }").unwrap().backs_up_logs);
 }
+
+#[test]
+fn signalbox_is_told_where_logbook_is_to_ask_how_it_is() {
+    let there = json!("http://logbook:8030");
+    assert_eq!(config(&made(""), "signalbox")["logbook"], there);
+    // One that is left out would never be ready, so it is not named.
+    let without = made("{ components: { logbook: { enabled: false } } }");
+    assert!(config(&without, "signalbox")["logbook"].is_null());
+}

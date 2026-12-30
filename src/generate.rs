@@ -124,6 +124,9 @@ pub fn generate(settings: &Settings, keys: &Keys, user: Owner) -> Result<Generat
             warnings.push(one.kept.into());
         }
         let mut config = defaults(name, keys, has_goodshed, is_told);
+        if name == "signalbox" && has_logbook {
+            config.insert("logbook".into(), json!("http://logbook:8030"));
+        }
         if name == "roundhouse" && has_logbook {
             config.insert("logbook".into(), json!({ "url": "http://logbook:8030" }));
         }

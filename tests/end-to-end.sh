@@ -119,6 +119,7 @@ grep -q '{"total":10}' "$work/said" || fail "the function did not answer"
 grep -q "202 Accepted" "$work/said" || fail "the event was not accepted"
 answers 2
 # `yard status` fails unless every component is ready. The page ends with what was used.
+grep -Eq "^logbook +ready " "$work/said" || fail "yard status does not show logbook"
 grep -Eq "^function/order-total +2 calls, 0 failed, 0 throttled, " "$work/said" || fail "the calls were not counted"
 grep -Eq "^subscription/orders +1 delivered, 0 failed attempts, 0 dead-lettered" "$work/said" ||
   fail "the delivery was not counted"

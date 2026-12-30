@@ -10,8 +10,8 @@ logbook:
   version: 0.6.0
   digest: sha256:00f09910baf9c23c0d1d2fcde0355bbf7cb1edaca934cca982618c6a1f0f6f3c
 signalbox:
-  version: 0.8.0
-  digest: sha256:70cd2d7d7c664a4a951435726a741e2810717af5e8ac20ec28b1772b2607798b
+  version: 0.9.0
+  digest: sha256:754b58924949e4ccc4a4b95b2c318d19545d2be2264876621fd0edc11d1b4e4c
 roundhouse:
   version: 0.16.0
   digest: sha256:40ab90562c5990fc3568f9400e2030ba3d343dbe465e331118ac721effba49c0
