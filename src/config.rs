@@ -10,9 +10,10 @@ use telegraph::config::{parse, size, Check, Errors};
 use crate::generate::FROM_SIGNALBOX;
 
 /// Each component with its port, in the order in which they start.
-pub const COMPONENTS: [(&str, u16); 5] = [
+pub const COMPONENTS: [(&str, u16); 6] = [
     ("stationmaster", 8060),
     ("goodshed", 8070),
+    ("logbook", 8030),
     ("signalbox", 8050),
     ("roundhouse", 8090),
     ("pointsman", 8080),
@@ -28,6 +29,8 @@ pub struct Settings {
     pub folder: PathBuf,
     /// How many backups are kept.
     pub keep: usize,
+    /// Whether a backup has logbook's lines in it.
+    pub backs_up_logs: bool,
     /// Those that are wanted, in the order of [`COMPONENTS`].
     pub components: Vec<Component>,
 }
@@ -60,6 +63,7 @@ struct File {
 #[serde(deny_unknown_fields)]
 struct BackupFile {
     keep: Option<usize>,
+    logs: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -95,7 +99,9 @@ pub fn load(text: &str) -> Result<Settings, Errors> {
     if file.open.is_some() {
         check.fail("open", "this version of trainset cannot do that yet");
     }
-    let keep = file.backup.and_then(|backup| backup.keep).unwrap_or(KEEP);
+    let backup = file.backup.unwrap_or_default();
+    let keep = backup.keep.unwrap_or(KEEP);
+    let backs_up_logs = backup.logs.unwrap_or(false);
     if keep == 0 {
         check.fail("backup.keep", "must be 1 or more");
     }
@@ -128,6 +134,7 @@ pub fn load(text: &str) -> Result<Settings, Errors> {
         name,
         folder,
         keep,
+        backs_up_logs,
         components,
     })
 }
@@ -168,6 +175,10 @@ fn component(
         }
     };
     decided_here(check, at, &config);
+    if name == "roundhouse" && config.contains_key("logbook") {
+        let problem = "trainset decides this, as it connects the components";
+        check.fail(&format!("{at}.config.logbook"), problem);
+    }
     let is_connected = FROM_SIGNALBOX.iter().any(|one| one.component == name);
     if is_connected && config.contains_key("signalbox") {
         let problem = "trainset decides this, as it connects the components";

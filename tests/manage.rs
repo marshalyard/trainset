@@ -69,6 +69,7 @@ fn down_stops_everything_until_the_next_up() {
             "pointsman",
             "roundhouse",
             "signalbox",
+            "logbook",
             "goodshed",
             "stationmaster"
         ]

@@ -21,7 +21,7 @@ trainset up`. To do without it, download the program from the [releases](https:/
 and do the same by hand. Then [run a first function](https://marshalyard.github.io/docs/first-function.html).
 
 `up` makes the keys, connects [stationmaster](https://github.com/marshalyard/stationmaster),
-[goodshed](https://github.com/marshalyard/goodshed), [signalbox](https://github.com/marshalyard/signalbox),
+[goodshed](https://github.com/marshalyard/goodshed), [logbook](https://github.com/marshalyard/logbook), [signalbox](https://github.com/marshalyard/signalbox),
 [roundhouse](https://github.com/marshalyard/roundhouse) and [pointsman](https://github.com/marshalyard/pointsman)
 with each other, and waits until each is ready.
 
@@ -55,13 +55,14 @@ yard() {
   sudo docker run --rm --network host --user "$(id -u):$(id -g)" -v "$PWD:/work:ro" -w /work \
     -v "$HOME/.config/marshalyard/operator.key:/key:ro" -e STATIONMASTER_KEY=/key \
     -e STATIONMASTER_ACCOUNT=stationmaster::account/owner \
-    --entrypoint /usr/local/bin/yard ghcr.io/marshalyard/signalbox:0.6.0 "$@"
+    --entrypoint /usr/local/bin/yard ghcr.io/marshalyard/signalbox:0.8.0 "$@"
 }
 yard apply -f resize.yaml
 yard get function
 yard get subscription
 yard status                    # whether each component is ready, and why not
 yard usage --since 7d          # calls, deliveries and events of a tenant, `default` unless --tenant says another
+yard logs function/resize --follow   # what a function writes, as it writes it
 ```
 
 ```yaml
@@ -134,7 +135,7 @@ checked just before it starts. Then only the components that differ are restarte
 
 ## Deleting a tenant
 
-`stationmaster delete tenant shop` removes a tenant with its functions, subscriptions, code, waiting events and usage,
+`stationmaster delete tenant shop` removes a tenant with its functions, subscriptions, code, waiting events, usage and logs,
 and asks you to type the name first. It cannot be taken back, except by restoring a backup, and the name cannot be used
 again. It is in the image of stationmaster:
 
@@ -142,11 +143,23 @@ again. It is in the image of stationmaster:
 sudo docker run --rm --interactive --network host --user "$(id -u):$(id -g)" \
   -v "$HOME/.config/marshalyard/operator.key:/key:ro" -e STATIONMASTER_KEY=/key \
   -e STATIONMASTER_ACCOUNT=stationmaster::account/owner \
-  ghcr.io/marshalyard/stationmaster:0.5.0 delete tenant shop
+  ghcr.io/marshalyard/stationmaster:0.7.0 delete tenant shop
 ```
 
 What you wrote into a file stays: variables that start with `TENANT_SHOP__`, and functions or destinations of the
 tenant in `trainset.yaml`. `default` cannot be deleted.
+
+## Logs
+
+[logbook](https://github.com/marshalyard/logbook) keeps what functions print, for 7 days, and `yard logs` shows it
+to those whom the tenant's policies let. It keeps at most 5 GiB, and `components.logbook.config` changes
+[its limits](https://github.com/marshalyard/logbook#limits).
+
+- **`docker logs` stays.** It is where to look when logbook is what is broken. It also keeps the lines of a deleted
+  tenant until Docker drops them.
+- **A tenant that was made before logbook** needs `logbook:SearchLines` added to its `developer` policy.
+- **To leave it out,** set `components.logbook.enabled` to `false`. Do that before the first `up`: once stationmaster
+  knows logbook, deleting a tenant waits until it has removed the lines.
 
 ## Updating
 
@@ -170,7 +183,8 @@ components one after the other, stationmaster first. If there is nothing to chan
 
 - **The newest 5 are kept,** or as many as `backup: { keep: … }` says. Files that trainset did not name stay.
 - **A backup holds private keys** and is not encrypted. Only root can read it. It is on the same disk, so copy it elsewhere.
-- **In it** are `trainset.yaml` and what stationmaster, goodshed, signalbox and pointsman store, with all components' keys.
+- **In it** are `trainset.yaml` and what stationmaster, goodshed, signalbox and pointsman store, with all components' keys. logbook's lines are
+  left out, unless `backup: { logs: true }`.
   Your own key and each `env_file` are not. roundhouse fetches and compiles its functions again.
 - **A restore replaces nothing.** To go back, make another backup, `trainset remove --data`, and restore the older one. It
   refuses a backup that newer components wrote.

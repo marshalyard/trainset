@@ -10,7 +10,7 @@ import json, os, signal, subprocess, sys, time
 from pathlib import Path
 
 HOME = Path(os.environ["FAKE_DOCKER"])
-USUAL = {"stationmaster": 8060, "goodshed": 8070, "signalbox": 8050, "roundhouse": 8090, "pointsman": 8080}
+USUAL = {"stationmaster": 8060, "goodshed": 8070, "logbook": 8030, "signalbox": 8050, "roundhouse": 8090, "pointsman": 8080}
 
 
 def fail(text):

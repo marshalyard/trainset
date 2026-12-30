@@ -3,9 +3,9 @@
 
 # name: home
 # folder: /var/lib/marshalyard  # everything that the components store
-# backup: { keep: 5 }           # `trainset backup` deletes older ones
+# backup: { keep: 5 }           # `trainset backup` deletes older ones; `logs: true` puts logbook's lines in too
 
-# components:                   # stationmaster, goodshed, signalbox, roundhouse and pointsman
+# components:                   # stationmaster, goodshed, logbook, signalbox, roundhouse and pointsman
 #   goodshed:
 #     enabled: true             # false leaves it out; its data stays
 #     port: 8070                # on this machine, which alone can reach it

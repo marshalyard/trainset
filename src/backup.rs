@@ -59,7 +59,11 @@ pub fn copy(settings: &Settings, file: &Path) -> Result<(PathBuf, Vec<String>), 
         return Err("there is nothing to back up yet".into());
     }
     let _lock = place.lock()?;
-    let (needed, free) = (used(&settings.folder.join("data"))?, place.free()?);
+    let mut needed = used(&settings.folder.join("data"))?;
+    if !settings.backs_up_logs {
+        needed = needed.saturating_sub(used(&place.data("logbook"))?);
+    }
+    let free = place.free()?;
     if free < needed + LEAST_FREE {
         return Err(format!(
             "a backup needs up to {}, and {} of the disk have to stay free, but only {} are",
@@ -93,7 +97,7 @@ pub fn copy(settings: &Settings, file: &Path) -> Result<(PathBuf, Vec<String>), 
     let new = stage.join("backup.tar");
     // Those that others need are stopped last, so no copy of the policies is newer than stationmaster's.
     let stopped = running.iter().try_for_each(|name| docker.stop(name));
-    let copied = stopped.and_then(|()| pack(&settings.folder, &stage, &new));
+    let copied = stopped.and_then(|()| pack(settings, &stage, &new));
     // Whatever came of it.
     let started: Vec<_> = running
         .iter()
@@ -154,7 +158,8 @@ fn now() -> Result<String, String> {
 }
 
 /// Copies what cannot be made again. Nobody else can read the file, as it holds private keys.
-fn pack(from: &Path, stage: &Path, to: &Path) -> Result<(), String> {
+fn pack(settings: &Settings, stage: &Path, to: &Path) -> Result<(), String> {
+    let from = &settings.folder;
     let wrong = |problem| files::at(to, &problem);
     let mut file = OpenOptions::new();
     let file = file.write(true).create_new(true).mode(0o600).open(to);
@@ -167,9 +172,12 @@ fn pack(from: &Path, stage: &Path, to: &Path) -> Result<(), String> {
     for (component, _) in COMPONENTS {
         // The rest of roundhouse's is code that it fetches and compiles again, for the processor that it then has.
         // With `/.`, a folder that is a link is followed.
-        let what = match component {
-            "roundhouse" => format!("data/{component}/identity.key"),
-            _ => format!("data/{component}/."),
+        // logbook's lines are only there if someone asked for them.
+        let only_key =
+            component == "roundhouse" || component == "logbook" && !settings.backs_up_logs;
+        let what = match only_key {
+            true => format!("data/{component}/identity.key"),
+            false => format!("data/{component}/."),
         };
         if from.join(&what).exists() {
             tar.arg(what);

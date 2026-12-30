@@ -105,7 +105,7 @@ time tests/type.py "[y/N] " y sh -c "$piped"
 [ -z "$(getent group docker | cut -d: -f4)" ] || fail "someone was added to the group docker"
 [ "$(stat -c %U:%a "$HOME/.config/marshalyard/operator.key")" = "$(id -un):600" ] || fail "the key is not its owner's"
 [ "$(sudo stat -c %u:%a $yard/data/goodshed)" = 65532:700 ] || fail "wrong owner of the data"
-[ "$(running | wc -l)" = 5 ] || fail "not all of them run"
+[ "$(running | wc -l)" = 6 ] || fail "not all of them run"
 grep -q "^# name: home" "$settings" || fail "there is no file with the settings"
 [ "$(sudo docker inspect --format '{{.Config.StopTimeout}}' marshalyard-home-pointsman-1)" = 30 ] || fail "too little time to stop"
 if sudo docker logs marshalyard-home-pointsman-1 2>&1 | grep "limit on open files"; then fail "too few open files"; fi
@@ -126,7 +126,7 @@ grep -Eq "^events received +1$" "$work/said" || fail "the event was not counted"
 sudo trainset status
 
 step "nobody else can reach it"
-open=$(sudo ss -Hltn | awk '{print $4}' | grep -E ':(8050|8060|8070|8080|8090)$' | grep -v '^127\.0\.0\.1:' || true)
+open=$(sudo ss -Hltn | awk '{print $4}' | grep -E ':(8030|8050|8060|8070|8080|8090)$' | grep -v '^127\.0\.0\.1:' || true)
 [ -z "$open" ] || fail "reachable from outside: $open"
 code=$(curl -s -o /dev/null -w '%{http_code}' -d '{}' http://127.0.0.1:8080/events)
 [ "$code" = 401 ] || fail "an event without a token got $code"
@@ -155,7 +155,7 @@ step "a component that is gone is put back"
 sudo docker rm --force marshalyard-home-goodshed-1
 if sudo trainset status; then fail "status did not notice"; fi
 sudo trainset up
-[ "$(running | wc -l)" = 5 ] || fail "not all of them run"
+[ "$(running | wc -l)" = 6 ] || fail "not all of them run"
 
 step "memory at rest"
 sudo docker stats --no-stream --format '{{.Name}} {{.MemUsage}}'
@@ -178,7 +178,7 @@ station PUT policy/no-events \
 admins_have '["admin","no-events"]'
 sends 403 4
 time sudo trainset backup
-[ "$(running | wc -l)" = 5 ] || fail "not all of them run after the backup"
+[ "$(running | wc -l)" = 6 ] || fail "not all of them run after the backup"
 # Changed after the backup, so the restore has to undo it.
 admins_have '["admin"]'
 sends 202 4
@@ -216,7 +216,7 @@ answers 1
 step "the data goes only with its name"
 if setsid --wait sudo trainset remove --data; then fail "it asked nobody"; fi
 if tests/type.py "to go on: " yes sudo trainset remove --data; then fail "it took another name"; fi
-[ "$(running | wc -l)" = 5 ] || fail "something was stopped"
+[ "$(running | wc -l)" = 6 ] || fail "something was stopped"
 echo WORD=hush | sudo tee /etc/marshalyard/own.env >/dev/null
 tests/type.py "to go on: " home sudo trainset remove --data | tee "$work/said"
 [ ! -e $yard ] && [ "$(ls /etc/marshalyard)" = own.env ] || fail "it left too much, or too little"
@@ -267,7 +267,8 @@ shop_send() {
 }
 # What is kept on disk for the tenant `shop`.
 kept() {
-  sudo find $yard/data -path "$yard/data/goodshed/tenants/shop" -o -path "$yard/data/pointsman/*/shop@*"
+  sudo find $yard/data -path "$yard/data/goodshed/tenants/shop" -o -path "$yard/data/pointsman/*/shop@*" \
+    -o -path "$yard/data/logbook/tenants/shop"
 }
 owner PUT tenant/shop '{}'
 sed 's/tenant: default/tenant: shop/' "$order/shop.yaml" >"$order/tenant-shop.yaml"
@@ -283,6 +284,22 @@ for _ in $(seq 60); do
 done
 kept | grep -q goodshed || fail "goodshed keeps nothing of the tenant"
 kept | grep -Eq '/(retry|dead)/shop@' || fail "pointsman keeps nothing of the tenant"
+
+# A function with just the memory that it starts with, so that a large body makes it fail. What roundhouse says about
+# that is a line of the tenant.
+sed '/^---$/,$d; s/^name: .*/name: broken/' "$order/tenant-shop.yaml" >"$order/broken.yaml"
+echo 'memory: 1088KiB' >>"$order/broken.yaml"
+head -c 60000 /dev/zero | tr '\0' x >"$work/large"
+(cd "$order" && yard "$version" apply -f broken.yaml) || fail "yard could not declare the broken function"
+for _ in $(seq 60); do
+  curl -s -o /dev/null http://127.0.0.1:8090/tenants/shop/functions/broken \
+    -H "Marshalyard-Token: $(trainset token --for roundhouse)" --data-binary "@$work/large"
+  (cd "$order" && yard "$version" logs --tenant shop) >"$work/lines" || true
+  grep -q "function/broken" "$work/lines" && break
+  sleep 1
+done
+grep -q "function/broken" "$work/lines" || { cat "$work/lines"; fail "no line of the failed call can be read"; }
+kept | grep -q logbook || fail "logbook keeps nothing of the tenant"
 
 stationmaster=$(sed -n '/^stationmaster:/{n;s/.*version: //p;}' "$here/set.yaml")
 echo shop | timeout 180 sudo docker run --rm --interactive --network host --user "$(id -u):$(id -g)" \

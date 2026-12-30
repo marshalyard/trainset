@@ -89,6 +89,33 @@ fn what_was_removed_comes_back() {
 }
 
 #[test]
+fn logs_come_back_only_if_the_backup_was_asked_for_them() {
+    for asked in [false, true] {
+        let machine = Machine::new();
+        if asked {
+            let yaml = fs::read_to_string(machine.path("trainset.yaml")).unwrap();
+            let yaml = format!("backup: {{ logs: true }}\n{yaml}");
+            fs::write(machine.path("trainset.yaml"), yaml).unwrap();
+        }
+        machine.up();
+        let lines = machine.path("yard/data/logbook/tenants");
+        fs::create_dir(&lines).unwrap();
+        fs::write(lines.join("line"), "printed").unwrap();
+        let key = machine.path("yard/data/logbook/identity.key");
+        let before = fs::read(&key).unwrap();
+
+        let file = backup(&machine);
+        let said = machine.typing(&["remove", "--data"], "to go on: ", "home");
+        assert!(said.ok, "{}", said.text);
+        let said = restore(&machine, &file);
+        assert!(said.ok, "{}", said.text);
+        // logbook is who it was, either way.
+        assert_eq!(fs::read(&key).unwrap(), before);
+        assert_eq!(lines.join("line").exists(), asked);
+    }
+}
+
+#[test]
 fn only_the_newest_backups_are_kept() {
     let machine = Machine::new();
     machine.up();

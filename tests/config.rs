@@ -55,9 +55,9 @@ fn the_examples_in_the_template_work() {
     let text: Vec<&str> = text.map(|line| line.strip_prefix("# ").unwrap()).collect();
     let settings = load(&text.join("\n")).unwrap();
     assert_eq!(settings.components[1].memory, Some(1 << 30));
-    let functions = &settings.components[3].config["functions"];
+    let functions = &settings.components[4].config["functions"];
     assert_eq!(functions["resize"]["runtime"], "wasm");
-    assert!(settings.components[4].config["routes"].is_array());
+    assert!(settings.components[5].config["routes"].is_array());
 }
 
 #[test]
@@ -284,7 +284,7 @@ fn tested_versions_are_named_by_digest_and_others_come_with_a_warning() {
         tested.version, tested.digest
     );
     assert_eq!(made.parts[1].image, image);
-    assert_eq!(made.parts[3].image, "ghcr.io/marshalyard/roundhouse:1.0.0");
+    assert_eq!(made.parts[4].image, "ghcr.io/marshalyard/roundhouse:1.0.0");
     assert_eq!(made.warnings.len(), 2, "{:?}", made.warnings);
     // Naming the tested one changes nothing.
     let same = load(&format!(
@@ -319,4 +319,40 @@ fn the_home_of_whoever_used_sudo_is_found() {
     let accounts = "root:x:0:0::/root:/bin/sh\nmira:x:1000:1000:Mira:/home/mira:/bin/sh\n";
     assert_eq!(home_of(accounts, 1000), Some("/home/mira".into()));
     assert_eq!(home_of(accounts, 1001), None);
+}
+
+#[test]
+fn roundhouse_sends_the_lines_of_functions_to_logbook() {
+    let told = made("");
+    let there = json!({"url": "http://logbook:8030"});
+    assert_eq!(config(&told, "roundhouse")["logbook"], there);
+    // Only roundhouse sends anything so far.
+    assert!(config(&told, "pointsman")["logbook"].is_null());
+    let logbook = config(&told, "logbook");
+    assert_eq!(logbook["server"]["listen"], "0.0.0.0:8030");
+    assert_eq!(logbook["storage"]["path"], "/var/lib/logbook");
+    assert_eq!(logbook["stationmaster"]["public_key"], "ab12");
+
+    let without = made("{ components: { logbook: { enabled: false } } }");
+    assert!(config(&without, "roundhouse")["logbook"].is_null());
+    assert!(without.parts.iter().all(|part| part.name != "logbook"));
+}
+
+#[test]
+fn where_roundhouse_sends_lines_cannot_be_set() {
+    // With or without a logbook, as trainset connects the two.
+    for logbook in ["", "logbook: { enabled: false }, "] {
+        refused(
+            &format!(
+                "{{ components: {{ {logbook}roundhouse: {{ config: {{ logbook: {{ url: 'http://a' }} }} }} }} }}"
+            ),
+            &["roundhouse.config.logbook: trainset decides this"],
+        );
+    }
+}
+
+#[test]
+fn backups_leave_the_logs_out_unless_asked() {
+    assert!(!load("").unwrap().backs_up_logs);
+    assert!(load("{ backup: { logs: true } }").unwrap().backs_up_logs);
 }

@@ -93,6 +93,7 @@ pub fn generate(settings: &Settings, keys: &Keys, user: Owner) -> Result<Generat
     let mut set = set()?;
     let has = |name: &str| settings.components.iter().any(|c| c.name == name);
     let has_goodshed = has("goodshed");
+    let has_logbook = has("logbook");
     let has_signalbox = has("signalbox");
     let (mut parts, mut warnings, mut problems) = (Vec::new(), Vec::new(), Vec::new());
     for component in &settings.components {
@@ -123,6 +124,9 @@ pub fn generate(settings: &Settings, keys: &Keys, user: Owner) -> Result<Generat
             warnings.push(one.kept.into());
         }
         let mut config = defaults(name, keys, has_goodshed, is_told);
+        if name == "roundhouse" && has_logbook {
+            config.insert("logbook".into(), json!({ "url": "http://logbook:8030" }));
+        }
         merge(&mut config, &component.config);
         let config = pretty(&Value::Object(config));
         let service = service(component, &image, settings, user);
