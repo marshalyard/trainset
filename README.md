@@ -55,7 +55,7 @@ yard() {
   sudo docker run --rm --network host --user "$(id -u):$(id -g)" -v "$PWD:/work:ro" -w /work \
     -v "$HOME/.config/marshalyard/operator.key:/key:ro" -e STATIONMASTER_KEY=/key \
     -e STATIONMASTER_ACCOUNT=stationmaster::account/owner \
-    --entrypoint /usr/local/bin/yard ghcr.io/marshalyard/signalbox:0.9.0 "$@"
+    --entrypoint /usr/local/bin/yard ghcr.io/marshalyard/signalbox:0.10.0 "$@"
 }
 yard apply -f resize.yaml
 yard get function
@@ -63,6 +63,7 @@ yard get subscription
 yard status                    # whether each component is ready, and why not
 yard usage --since 7d          # calls, deliveries and events of a tenant, `default` unless --tenant says another
 yard logs function/resize --follow   # what a function writes, as it writes it
+yard logs delete function/resize --since 10m --until 0s   # remove them, for a password that was printed
 ```
 
 ```yaml

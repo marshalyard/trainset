@@ -302,6 +302,16 @@ done
 grep -q "function/broken" "$work/lines" || { cat "$work/lines"; fail "no line of the failed call can be read"; }
 kept | grep -q logbook || fail "logbook keeps nothing of the tenant"
 
+# Lines can be deleted. roundhouse may still be sending what the last calls said.
+sleep 5
+grep -q "wasm" "$work/lines" || { cat "$work/lines"; fail "the line does not say why the call failed"; }
+(cd "$order" && yard "$version" logs delete function/broken --tenant shop --since 1h --until 0s) >"$work/said" ||
+  fail "the lines were not deleted"
+grep -Eq "^deleted [1-9][0-9]* lines?$" "$work/said" || { cat "$work/said"; fail "it does not say how many went"; }
+(cd "$order" && yard "$version" logs function/broken --tenant shop) >"$work/lines" || fail "the lines cannot be read"
+if grep -q "wasm" "$work/lines"; then cat "$work/lines"; fail "a deleted line is still there"; fi
+grep -q "deleted by stationmaster::account/owner" "$work/lines" || { cat "$work/lines"; fail "it is not written down"; }
+
 stationmaster=$(sed -n '/^stationmaster:/{n;s/.*version: //p;}' "$here/set.yaml")
 echo shop | timeout 180 sudo docker run --rm --interactive --network host --user "$(id -u):$(id -g)" \
   -v "$HOME/.config/marshalyard/operator.key:/key:ro" -e STATIONMASTER_KEY=/key \
