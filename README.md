@@ -55,7 +55,7 @@ yard() {
   sudo docker run --rm --network host --user "$(id -u):$(id -g)" -v "$PWD:/work:ro" -w /work \
     -v "$HOME/.config/marshalyard/operator.key:/key:ro" -e STATIONMASTER_KEY=/key \
     -e STATIONMASTER_ACCOUNT=stationmaster::account/owner \
-    --entrypoint /usr/local/bin/yard ghcr.io/marshalyard/signalbox:0.12.0 "$@"
+    --entrypoint /usr/local/bin/yard ghcr.io/marshalyard/signalbox:0.12.1 "$@"
 }
 yard apply -f resize.yaml
 yard get function
@@ -144,7 +144,7 @@ again. It is in the image of stationmaster:
 sudo docker run --rm --interactive --network host --user "$(id -u):$(id -g)" \
   -v "$HOME/.config/marshalyard/operator.key:/key:ro" -e STATIONMASTER_KEY=/key \
   -e STATIONMASTER_ACCOUNT=stationmaster::account/owner \
-  ghcr.io/marshalyard/stationmaster:0.8.0 delete tenant shop
+  ghcr.io/marshalyard/stationmaster:0.8.1 delete tenant shop
 ```
 
 What you wrote into a file stays: variables that start with `TENANT_SHOP__`, and functions or destinations of the

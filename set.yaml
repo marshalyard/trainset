@@ -1,20 +1,20 @@
 # The versions that are tested together. A digest is that of the image for all architectures:
 #   docker buildx imagetools inspect ghcr.io/marshalyard/<name>:<version>
 stationmaster:
-  version: 0.8.0
-  digest: sha256:67eeaf5ccfbceb14020c16afe364df82abe5bd0418e7f0487a2f43dd88819435
+  version: 0.8.1
+  digest: sha256:f5e1aa4cfb5a015d8f84c949d8478301adba387ff54c82e91077bdddfa663238
 goodshed:
-  version: 0.8.0
-  digest: sha256:50ab1578bbaf24516a10f907c06d6f8741b6cf273260522b9e0023adc015aa07
+  version: 0.8.1
+  digest: sha256:230d83e561046e28eac4ff8ceec73f50c55358018140c5c0b60f6453b43a6988
 logbook:
-  version: 0.8.0
-  digest: sha256:0b27496fbc071a572f685d1424e3c526d7f0d0232fadc3d297ed1f5e641b130e
+  version: 0.8.1
+  digest: sha256:54e4c25caa258a792981e68ac19fba9125c78663028fcf65263d82eb4080e035
 signalbox:
-  version: 0.12.0
-  digest: sha256:8441ee9e0cd2db639987045e372b1e8ae09dce9f39a5edb9391b2e9af80564d1
+  version: 0.12.1
+  digest: sha256:d91415b16b57877f508f54a1a1b86f87a76a460c658ce324142f50d58fbe0bf3
 roundhouse:
-  version: 0.17.0
-  digest: sha256:2011b719df58e183f4d89d7fb55f2b5d8df94f0926bf245963439e66ceb1b380
+  version: 0.17.1
+  digest: sha256:f2d2c53bfa9d8b80c8ecf28726dda5845c65f39b4344b5cc73efa0756d7d396c
 pointsman:
-  version: 0.12.0
-  digest: sha256:4d742adde8f3f1bad66a97c891970450a7d144c52c4a5fa0e017c028cfd32394
+  version: 0.12.1
+  digest: sha256:555b394245fa1dea1452d5e95f634f89513311c5a790c343d3f7b20407c69938
