@@ -55,7 +55,7 @@ yard() {
   sudo docker run --rm --network host --user "$(id -u):$(id -g)" -v "$PWD:/work:ro" -w /work \
     -v "$HOME/.config/marshalyard/operator.key:/key:ro" -e STATIONMASTER_KEY=/key \
     -e STATIONMASTER_ACCOUNT=stationmaster::account/owner \
-    --entrypoint /usr/local/bin/yard ghcr.io/marshalyard/signalbox:0.10.0 "$@"
+    --entrypoint /usr/local/bin/yard ghcr.io/marshalyard/signalbox:0.12.0 "$@"
 }
 yard apply -f resize.yaml
 yard get function
@@ -107,8 +107,8 @@ components:
 ```
 
 - **Sections are merged** with what trainset sets. Anything else, lists included, replaces it.
-- **Some things are trainset's to decide:** `server.listen`, `storage.path`, `stationmaster`, and `signalbox` of
-  pointsman and roundhouse. Use `port` and `folder` instead. Of `stationmaster`, only `max_age` can be set.
+- **Some things are trainset's to decide:** `server.listen`, `storage.path`, `stationmaster`, `logbook`, and
+  `signalbox` of pointsman and roundhouse. Use `port` and `folder` instead. Of `stationmaster`, only `max_age` can be set.
 - **Secrets** go in an `env_file` that nobody else can read, and `config` names them as `${NAME}`.
 - **`enabled: false`** leaves a component out. Its data stays.
 
@@ -144,7 +144,7 @@ again. It is in the image of stationmaster:
 sudo docker run --rm --interactive --network host --user "$(id -u):$(id -g)" \
   -v "$HOME/.config/marshalyard/operator.key:/key:ro" -e STATIONMASTER_KEY=/key \
   -e STATIONMASTER_ACCOUNT=stationmaster::account/owner \
-  ghcr.io/marshalyard/stationmaster:0.7.0 delete tenant shop
+  ghcr.io/marshalyard/stationmaster:0.8.0 delete tenant shop
 ```
 
 What you wrote into a file stays: variables that start with `TENANT_SHOP__`, and functions or destinations of the
@@ -152,8 +152,9 @@ tenant in `trainset.yaml`. `default` cannot be deleted.
 
 ## Logs
 
-[logbook](https://github.com/marshalyard/logbook) keeps what functions print, for 7 days, and `yard logs` shows it
-to those whom the tenant's policies let. It keeps at most 5 GiB, and `components.logbook.config` changes
+[logbook](https://github.com/marshalyard/logbook) keeps what functions print and what the components say, for 7 days.
+`yard logs` shows a tenant's lines to those whom its policies let, such as why a delivery to their destination fails.
+`yard logs --installation` shows operators what the components say about the installation. It keeps at most 5 GiB, and `components.logbook.config` changes
 [its limits](https://github.com/marshalyard/logbook#limits).
 
 - **`docker logs` stays.** It is where to look when logbook is what is broken. It also keeps the lines of a deleted

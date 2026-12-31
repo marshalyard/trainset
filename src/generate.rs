@@ -88,6 +88,10 @@ pub const FROM_SIGNALBOX: [FromSignalbox; 2] = [
     },
 ];
 
+/// The components that are told to send their own lines to logbook, and roundhouse those of
+/// functions too.
+pub const SENDS_LINES: [&str; 4] = ["stationmaster", "goodshed", "roundhouse", "pointsman"];
+
 /// `user` is who the containers run as.
 pub fn generate(settings: &Settings, keys: &Keys, user: Owner) -> Result<Generated, String> {
     let mut set = set()?;
@@ -127,7 +131,7 @@ pub fn generate(settings: &Settings, keys: &Keys, user: Owner) -> Result<Generat
         if name == "signalbox" && has_logbook {
             config.insert("logbook".into(), json!("http://logbook:8030"));
         }
-        if name == "roundhouse" && has_logbook {
+        if SENDS_LINES.contains(&name) && has_logbook {
             config.insert("logbook".into(), json!({ "url": "http://logbook:8030" }));
         }
         merge(&mut config, &component.config);

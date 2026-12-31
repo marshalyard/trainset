@@ -321,32 +321,40 @@ fn the_home_of_whoever_used_sudo_is_found() {
     assert_eq!(home_of(accounts, 1001), None);
 }
 
+/// Those that send their lines to logbook. signalbox is told differently, and logbook knows.
+const SENDERS: [&str; 4] = ["stationmaster", "goodshed", "roundhouse", "pointsman"];
+
 #[test]
-fn roundhouse_sends_the_lines_of_functions_to_logbook() {
+fn every_component_sends_its_lines_to_logbook() {
     let told = made("");
     let there = json!({"url": "http://logbook:8030"});
-    assert_eq!(config(&told, "roundhouse")["logbook"], there);
-    // Only roundhouse sends anything so far.
-    assert!(config(&told, "pointsman")["logbook"].is_null());
+    for name in SENDERS {
+        assert_eq!(config(&told, name)["logbook"], there, "{name}");
+    }
     let logbook = config(&told, "logbook");
     assert_eq!(logbook["server"]["listen"], "0.0.0.0:8030");
     assert_eq!(logbook["storage"]["path"], "/var/lib/logbook");
     assert_eq!(logbook["stationmaster"]["public_key"], "ab12");
 
     let without = made("{ components: { logbook: { enabled: false } } }");
-    assert!(config(&without, "roundhouse")["logbook"].is_null());
+    for name in SENDERS {
+        assert!(config(&without, name)["logbook"].is_null(), "{name}");
+    }
     assert!(without.parts.iter().all(|part| part.name != "logbook"));
 }
 
 #[test]
-fn where_roundhouse_sends_lines_cannot_be_set() {
+fn where_a_component_sends_lines_cannot_be_set() {
     // With or without a logbook, as trainset connects the two.
-    for logbook in ["", "logbook: { enabled: false }, "] {
+    for (logbook, name) in ["", "logbook: { enabled: false }, "]
+        .into_iter()
+        .flat_map(|logbook| SENDERS.map(|name| (logbook, name)))
+    {
         refused(
             &format!(
-                "{{ components: {{ {logbook}roundhouse: {{ config: {{ logbook: {{ url: 'http://a' }} }} }} }} }}"
+                "{{ components: {{ {logbook}{name}: {{ config: {{ logbook: {{ url: 'http://a' }} }} }} }} }}"
             ),
-            &["roundhouse.config.logbook: trainset decides this"],
+            &[&format!("{name}.config.logbook: trainset decides this")],
         );
     }
 }

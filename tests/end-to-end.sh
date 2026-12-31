@@ -302,6 +302,18 @@ done
 grep -q "function/broken" "$work/lines" || { cat "$work/lines"; fail "no line of the failed call can be read"; }
 kept | grep -q logbook || fail "logbook keeps nothing of the tenant"
 
+# The components say their own lines there too. What one says before stationmaster knows it is lost, so these
+# are the two that logbook knows without being told.
+logbook=$(sudo docker ps -q --filter label=com.docker.compose.service=logbook)
+sudo docker exec "$logbook" /usr/local/bin/logbook read /var/lib/logbook --installation >"$work/own" ||
+  fail "the lines of the installation cannot be read"
+for name in stationmaster logbook; do
+  grep -q "stationmaster::component/$name" "$work/own" ||
+    { cat "$work/own"; fail "there is no line of $name"; }
+done
+# A push is a line of the tenant.
+grep -q "pushed " "$work/lines" || { cat "$work/lines"; fail "goodshed's line about the push is not there"; }
+
 # Lines can be deleted. roundhouse may still be sending what the last calls said.
 sleep 5
 grep -q "wasm" "$work/lines" || { cat "$work/lines"; fail "the line does not say why the call failed"; }
