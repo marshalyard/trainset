@@ -248,6 +248,50 @@ fn pointsman_takes_its_destinations_from_signalbox_or_from_the_file() {
 }
 
 #[test]
+fn gatehouse_takes_its_routes_from_signalbox_or_from_the_file() {
+    let told = made("");
+    let there = json!({"url": "http://signalbox:8050", "public_key": "cd34"});
+    assert_eq!(config(&told, "gatehouse")["signalbox"], there);
+
+    // yard does not say these, so they leave it told.
+    for own in ["domain: yard.example", "defaults: { timeout: 5s }"] {
+        let made = made(&format!(
+            "{{ components: {{ gatehouse: {{ config: {{ {own} }} }} }} }}"
+        ));
+        assert_eq!(config(&made, "gatehouse")["signalbox"], there, "{own}");
+        assert!(made.warnings.is_empty(), "{own}");
+    }
+
+    // Those that someone wrote are still served, also after an upgrade. It refuses both at once.
+    for written in [
+        "hosts: {}",
+        "hosts: { shop.example: { tenant: default } }",
+        "tenants: { shop: { routes: {} } }",
+    ] {
+        let made = made(&format!(
+            "{{ components: {{ gatehouse: {{ config: {{ {written} }} }} }} }}"
+        ));
+        assert!(
+            config(&made, "gatehouse")["signalbox"].is_null(),
+            "{written}"
+        );
+        let warnings = made.warnings.join("\n");
+        assert!(
+            warnings.contains("declared with yard are not served"),
+            "{written}: {warnings}"
+        );
+    }
+
+    let without = made("{ components: { signalbox: { enabled: false } } }");
+    assert!(config(&without, "gatehouse")["signalbox"].is_null());
+    assert!(without.warnings.is_empty());
+    refused(
+        "{ components: { gatehouse: { config: { signalbox: { url: 'http://a' } } } } }",
+        &["gatehouse.config.signalbox: trainset decides this"],
+    );
+}
+
+#[test]
 fn containers_are_shut_in() {
     let made = made(&format!(
         "{{ folder: '/a$b', components: {{ goodshed: {{ port: 9000, memory: 1GiB }}, {VERSIONS} }} }}"

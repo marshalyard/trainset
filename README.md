@@ -47,15 +47,16 @@ shows them. It adds nobody to the group `docker`, as that is [the same as giving
 
 ## Declare functions and subscriptions
 
-`yard` declares functions, and subscriptions that say which events each one gets, without touching
-`trainset.yaml`. It also pushes the code of a function to goodshed. It is in the image of signalbox:
+`yard` declares functions, subscriptions that say which events each one gets, and [routes](#a-public-address-for-a-function)
+that give one a public address, without touching `trainset.yaml`. It also pushes the code of a function to goodshed. It
+is in the image of signalbox:
 
 ```sh
 yard() {
   sudo docker run --rm --network host --user "$(id -u):$(id -g)" -v "$PWD:/work:ro" -w /work \
     -v "$HOME/.config/marshalyard/operator.key:/key:ro" -e STATIONMASTER_KEY=/key \
     -e STATIONMASTER_ACCOUNT=stationmaster::account/owner \
-    --entrypoint /usr/local/bin/yard ghcr.io/marshalyard/signalbox:0.12.1 "$@"
+    --entrypoint /usr/local/bin/yard ghcr.io/marshalyard/signalbox:0.14.0 "$@"
 }
 yard apply -f resize.yaml
 yard get function
@@ -90,6 +91,9 @@ to: resize                     # a function of the same tenant
   pointsman delivers as those say and by none of `yard`'s subscriptions, and `up` says so. To move over, declare the
   subscriptions with `yard`, then take these out of the file. Events that still wait go to the subscription with the
   name of their destination. If some wait for one that has no subscription, pointsman does not start, and says so.
+- **One place for routes.** If `components.gatehouse.config` has `hosts` or `tenants`, gatehouse serves those and none of
+  `yard`'s hosts, routes and APIs, and `up` says so. To move over, declare them with `yard`, which then says that
+  gatehouse is not connected, take them out of the file, and run `up`.
 - **A variable** that a function names as `${API_KEY}` in tenant `shop` is `TENANT_SHOP__API_KEY` in the `env_file` of
   roundhouse.
 
@@ -108,7 +112,8 @@ components:
 
 - **Sections are merged** with what trainset sets. Anything else, lists included, replaces it.
 - **Some things are trainset's to decide:** `server.listen`, `storage.path`, `stationmaster`, `logbook`, and
-  `signalbox` of pointsman and roundhouse. Use `port` and `folder` instead. Of `stationmaster`, only `max_age` can be set.
+  `signalbox` of roundhouse, pointsman and gatehouse. Use `port` and `folder` instead. Of `stationmaster`, only
+  `max_age` can be set.
 - **Secrets** go in an `env_file` that nobody else can read, and `config` names them as `${NAME}`.
 - **`enabled: false`** leaves a component out. Its data stays.
 
@@ -160,12 +165,48 @@ stationmaster decides as before.
 
 ### A public address for a function
 
-[gatehouse](https://github.com/marshalyard/gatehouse) is the API gateway. Its routes are written into `trainset.yaml`:
+[gatehouse](https://github.com/marshalyard/gatehouse) is the API gateway. Open it in `trainset.yaml`:
 
 ```yaml
 open:
   address: yard.example
   components: [goodshed, pointsman, gatehouse]
+```
+
+An operator gives a tenant the host, with `yard apply -f host.yaml`:
+
+```yaml
+kind: Host
+name: shop.example
+tenant: default
+```
+
+Then the tenant declares its routes, and its APIs from [OpenAPI
+documents](https://github.com/marshalyard/gatehouse#from-an-openapi-document), in a file of its own:
+
+```yaml
+kind: Route
+tenant: default
+name: orders
+host: shop.example
+path: /orders/*
+to: order-total
+access: public
+---
+kind: Api
+tenant: default
+name: catalog
+host: shop.example
+path: /api
+spec: ./catalog.yaml           # next to this file, in the folder where you run `yard`
+```
+
+Now `https://shop.example/orders/42` runs the function `order-total`. gatehouse takes each change while it runs, and
+what is wrong with one tenant's leaves the others as they are.
+
+**Without `yard`,** the same goes into `trainset.yaml`:
+
+```yaml
 components:
   gatehouse:
     config:
@@ -174,22 +215,12 @@ components:
         default:
           routes:
             orders: { host: shop.example, path: "/orders/*", to: order-total, access: public }
-```
-
-Then `https://shop.example/orders/42` runs the function `order-total`.
-
-**An API from an [OpenAPI document](https://github.com/marshalyard/gatehouse#from-an-openapi-document)** names its
-file on this machine, with a whole path:
-
-```yaml
-      tenants:
-        default:
-          apis:
+          apis:                # the document is a file of this machine, with its whole path
             catalog: { host: shop.example, path: /api, spec: /etc/marshalyard/catalog.yaml }
 ```
 
-gatehouse gets a copy, which the next `up` renews when the file has changed, without a restart. `plan` says so first. The file is not part
-of a backup, so keep it where you keep `trainset.yaml`.
+gatehouse gets a copy of the document, which the next `up` renews when the file has changed, without a restart. `plan`
+says so first. The file is not part of a backup, so keep it where you keep `trainset.yaml`.
 
 - **`shop.example` has to lead here** too. It shares port 443 with pointsman, which keeps `open.address` there.
 - **Certificates** for such names are made when a name is first used, and only for names that gatehouse serves. With

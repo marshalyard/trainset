@@ -76,7 +76,7 @@ fn routes_hosts_and_documents_change_without_a_restart() {
         more.replace("hosts:", "domain: apps.example, hosts:"),
         more.replace("hosts:", "defaults: { timeout: 9s }, hosts:"),
         with_api("renamed", &spec),
-        "config: {}".to_string(),
+        "config: { hosts: {} }".to_string(),
     ];
     for step in steps {
         machine.set(&[("gatehouse", &step)]);
@@ -91,6 +91,13 @@ fn routes_hosts_and_documents_change_without_a_restart() {
     assert!(!machine
         .path("yard/generated/gatehouse/api-shop.renamed.yaml")
         .exists());
+
+    // From then on signalbox says what is served, which takes one restart.
+    machine.set(&[("gatehouse", "config: {}")]);
+    let plan = machine.run("plan").text;
+    assert!(plan.contains("restart with a change of"), "{plan}");
+    assert!(plan.contains("signalbox"), "{plan}");
+    assert_eq!(machine.restarted(|| drop(machine.up())), ["gatehouse"]);
 
     // What gatehouse reads only when it starts, also together with the others.
     let both = more.replace("config: {", "config: { server: { max_request_size: 2MiB },");

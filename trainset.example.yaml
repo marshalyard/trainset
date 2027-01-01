@@ -35,7 +35,7 @@
 #         resize: { url: "http://roundhouse:8090/functions/resize", sign_for: roundhouse }
 #       routes: [{ match: { type: "image.*" }, to: [resize] }]
 
-# A function with a public address, from the API gateway. Open it with `open.components: [gatehouse]`.
+# A function with a public address, from the API gateway. Open it with `open.components: [gatehouse]`. Not with `yard`.
 #   gatehouse:
 #     manage_port: 8041
 #     config:

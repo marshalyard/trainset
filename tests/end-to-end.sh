@@ -56,6 +56,13 @@ sends() {
   done
   fail "an event did not get $1"
 }
+# `yard` of a version of signalbox, in the folder where it runs.
+yard() {
+  sudo docker run --rm --network host --user "$(id -u):$(id -g)" -v "$PWD:/work:ro" -w /work \
+    -v "$HOME/.config/marshalyard/operator.key:/key:ro" -e STATIONMASTER_KEY=/key \
+    -e STATIONMASTER_ACCOUNT=stationmaster::account/owner \
+    --entrypoint /usr/local/bin/yard "ghcr.io/marshalyard/signalbox:$1" "${@:2}"
+}
 running() { sudo docker ps --quiet --no-trunc | sort; }
 # As someone does who types the command: the script comes from a pipe, and the answers from the terminal.
 piped='curl -fsSL "$TRAINSET_DOWNLOAD/install.sh" | sh'
@@ -209,6 +216,67 @@ if sudo trainset up; then fail "a document that gatehouse refuses was taken"; fi
   || fail "a refused document changed what is served"
 mv "$work/good.yaml" "$work/api.yaml"
 [ "$(reach https://shop.internal/mine)" = 401 ] || fail "a private route let a stranger in"
+
+# The same with yard, which is told first, so that `up` changes from one to the other.
+declared=$work/declared
+mkdir "$declared" && cp "$work/api.yaml" "$declared/orders.yaml"
+cat >"$declared/host.yaml" <<'EOF'
+kind: Host
+name: shop.internal
+tenant: default
+EOF
+cat >"$declared/shop.yaml" <<'EOF'
+kind: Route
+tenant: default
+name: private
+host: shop.internal
+path: /private
+to: order-total
+access: stationmaster
+---
+kind: Api
+tenant: default
+name: orders
+host: shop.internal
+path: /declared
+spec: ./orders.yaml
+EOF
+declare_it() { (cd "$declared" && yard "$version" apply -f "$1"); }
+order_at() { reach -H 'content-type: application/json' -d '{"items":[{"price":5,"quantity":2}]}' "https://shop.internal$1"; }
+# Waits until an order to this path is answered with this.
+orders() {
+  for _ in $(seq 60); do
+    [ "$(order_at "$2")" = "$1" ] && return
+    sleep 1
+  done
+  fail "an order to $2 did not get $1"
+}
+for file in host.yaml shop.yaml; do
+  if declare_it $file >"$work/said"; then fail "it was live before gatehouse was told"; fi
+  grep -q "gatehouse is not connected" "$work/said" || { cat "$work/said"; fail "it does not say why it waits"; }
+done
+sudo cp "$work/closed.yaml" "$settings"
+sudo tee -a "$settings" >/dev/null <<EOF
+open:
+  address: yard.internal
+  components: [goodshed, pointsman, gatehouse]
+EOF
+sudo trainset up
+[ "$(reach https://shop.internal/mine)" = 404 ] || fail "a route that is not in the file any more is still served"
+declare_it host.yaml || fail "the host was not taken"
+declare_it shop.yaml || fail "the routes were not taken"
+orders 200 /declared/sum
+orders 401 /private
+before=$(began)
+sed -i 's|/sum:|/add:|' "$declared/orders.yaml"
+declare_it shop.yaml || fail "the new version of the API was not taken"
+orders 200 /declared/add
+[ "$(order_at /declared/sum)" = 404 ] || fail "the old path of the declared API is still served"
+echo 'webhooks: {}' >>"$declared/orders.yaml"
+declare_it shop.yaml || true
+sleep 5
+[ "$(order_at /declared/add)" = 200 ] || fail "a bad version of the API changed what is served"
+[ "$(began)" = "$before" ] || fail "gatehouse was restarted for something that was declared"
 [ "$(reach https://shop.internal/metrics)" = 404 ] || fail "gatehouse's metrics can be reached"
 if curl -s --cacert $yard/ca.crt --resolve "nobody.internal:443:$address" https://nobody.internal/; then
   fail "a certificate was made for a name that nothing serves"
@@ -295,6 +363,13 @@ sudo trainset restore "$work/backup.tar"
 sudo trainset plan | grep -q "Everything is as the file says" || fail "there is something to change"
 # As it was when the backup was made, also in pointsman, which has a copy of the policies of its own.
 sends 403 5
+# And gatehouse serves what was declared. Without a token, so the function is not called.
+for _ in $(seq 60); do
+  code=$(curl -s -o /dev/null -w '%{http_code}' -H 'host: shop.internal' http://127.0.0.1:8040/private)
+  [ "$code" = 401 ] && break
+  sleep 1
+done
+[ "$code" = 401 ] || fail "after the restore, a declared route got $code"
 # And pointsman still hears of what changes now.
 admins_have '["admin"]'
 sends 202 6
@@ -332,12 +407,6 @@ step "an update from an older release, with a function in it"
 # Its set has an older signalbox, which knows no subscriptions, and pointsman does not listen to it yet.
 older=https://github.com/marshalyard/trainset/releases/download/v0.5.0
 curl -fsSL "$older/install.sh" | TRAINSET_DOWNLOAD=$older sh
-yard() {
-  sudo docker run --rm --network host --user "$(id -u):$(id -g)" -v "$PWD:/work:ro" -w /work \
-    -v "$HOME/.config/marshalyard/operator.key:/key:ro" -e STATIONMASTER_KEY=/key \
-    -e STATIONMASTER_ACCOUNT=stationmaster::account/owner \
-    --entrypoint /usr/local/bin/yard "ghcr.io/marshalyard/signalbox:$1" "${@:2}"
-}
 order=$work/roundhouse/examples/order-total/target/wasm32-wasip2/release
 sed '/^---$/,$d' "$order/shop.yaml" >"$order/function.yaml"
 (cd "$order" && yard 0.2.0 apply -f function.yaml) || fail "the older release could not declare it"

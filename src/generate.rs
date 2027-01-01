@@ -94,7 +94,7 @@ pub struct FromSignalbox {
     kept: &'static str,
 }
 
-pub const FROM_SIGNALBOX: [FromSignalbox; 2] = [
+pub const FROM_SIGNALBOX: [FromSignalbox; 3] = [
     FromSignalbox {
         component: "roundhouse",
         sections: &["functions", "tenants"],
@@ -106,6 +106,12 @@ pub const FROM_SIGNALBOX: [FromSignalbox; 2] = [
         sections: &["destinations", "routes", "tenants"],
         kept: "pointsman takes its destinations from trainset.yaml, so subscriptions that are declared \
                with yard do not deliver",
+    },
+    FromSignalbox {
+        component: "gatehouse",
+        sections: &["hosts", "tenants"],
+        kept: "gatehouse takes its routes from trainset.yaml, so hosts, routes and APIs that are declared \
+               with yard are not served",
     },
 ];
 
