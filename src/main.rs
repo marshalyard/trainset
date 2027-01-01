@@ -9,7 +9,7 @@ use tokio::runtime::{Builder, Runtime};
 
 use trainset::config::{self, Settings};
 use trainset::platform::{token, Me};
-use trainset::{backup, docker, files, install, manage, up, update};
+use trainset::{backup, docker, files, install, manage, proxy, up, update};
 
 const USAGE: &str = "usage:
   trainset up       make the platform as the file says; also changes and repairs it
@@ -190,10 +190,11 @@ fn run_up() -> Result<(), String> {
     }
     runtime()?.block_on(up::up(&settings, &me, patience))?;
     println!();
-    println!(
-        "Only this machine can reach it. Your key: {}",
-        me.operator_key().display()
-    );
+    match &settings.open {
+        Some(open) => println!("{}", proxy::how_to_reach(open, &settings.folder)),
+        None => println!("Only this machine can reach it."),
+    }
+    println!("Your key: {}", me.operator_key().display());
     println!("Settings: {}", path.display());
     Ok(())
 }

@@ -10,11 +10,11 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
-use crate::config::{self, Settings, COMPONENTS, TEMPLATE};
+use crate::config::{self, Settings, TEMPLATE};
 use crate::docker::{self, Docker};
 use crate::files::{self, folder, Owner};
 use crate::generate::{generate, project, Keys};
-use crate::manage::{delete, in_reverse, size, used};
+use crate::manage::{delete, in_reverse, size, used, with_proxy};
 use crate::platform::{Me, Place};
 use crate::station::Web;
 use crate::up::{is_the_same, LEAST_FREE};
@@ -169,7 +169,7 @@ fn pack(settings: &Settings, stage: &Path, to: &Path) -> Result<(), String> {
         .arg(stage)
         .args([ABOUT, SETTINGS]);
     tar.arg("-C").arg(from);
-    for (component, _) in COMPONENTS {
+    for component in with_proxy() {
         // The rest of roundhouse's is code that it fetches and compiles again, for the processor that it then has.
         // With `/.`, a folder that is a link is followed.
         // logbook's lines are only there if someone asked for them.
@@ -259,7 +259,7 @@ pub fn restore(archive: &Path, file: &Path, me: &Me) -> Result<(), String> {
     let mut tar = Command::new("tar");
     tar.args(["-xpf", "-", "-C"]).arg(&new).arg("data");
     said(tar.stdin(input).output(), "the backup cannot be read")?;
-    for (component, _) in COMPONENTS {
+    for component in with_proxy() {
         let own = new.join("data").join(component);
         if own.exists() {
             belongs(&own, me.component())?;

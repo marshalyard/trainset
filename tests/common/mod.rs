@@ -23,6 +23,8 @@ pub const ALL: [&str; 6] = [
 pub struct Machine {
     dir: TempDir,
     ports: Vec<u16>,
+    /// For whatever else a test opens.
+    more: [u16; 3],
 }
 
 impl Drop for Machine {
@@ -74,6 +76,7 @@ impl Machine {
         let machine = Self {
             dir: TempDir::new().unwrap(),
             ports: ALL.map(|_| free_port()).into(),
+            more: [free_port(), free_port(), free_port()],
         };
         for folder in ["docker", "home"] {
             fs::create_dir(machine.path(folder)).unwrap();
@@ -89,6 +92,10 @@ impl Machine {
     pub fn port(&self, component: &str) -> u16 {
         let at = ALL.iter().position(|name| *name == component);
         self.ports[at.unwrap()]
+    }
+
+    pub fn free(&self, which: usize) -> u16 {
+        self.more[which]
     }
 
     /// Writes `trainset.yaml`, with more settings of some components.

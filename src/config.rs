@@ -19,6 +19,20 @@ pub const COMPONENTS: [(&str, u16); 6] = [
     ("pointsman", 8080),
 ];
 
+/// The proxy that opens the platform, as Docker and the backups know it.
+pub const PROXY: &str = "proxy";
+
+/// What can be opened, with the port that others then reach it on.
+const OPENABLE: [(&str, u16); 3] = [
+    ("stationmaster", 8444),
+    ("goodshed", 8443),
+    ("pointsman", 443),
+];
+/// Opened unless said otherwise.
+const OPENED: [&str; 2] = ["goodshed", "pointsman"];
+/// Where this machine alone asks the proxy whether it runs.
+const STATUS_PORT: u16 = 8020;
+
 /// What the first `up` writes, so that everything that can be set is in sight.
 pub const TEMPLATE: &str = include_str!("../trainset.example.yaml");
 
@@ -31,6 +45,8 @@ pub struct Settings {
     pub keep: usize,
     /// Whether a backup has logbook's lines in it.
     pub backs_up_logs: bool,
+    /// None means that only this machine can reach the platform.
+    pub open: Option<Open>,
     /// Those that are wanted, in the order of [`COMPONENTS`].
     pub components: Vec<Component>,
 }
@@ -49,12 +65,51 @@ pub struct Component {
     pub config: Map<String, Value>,
 }
 
+/// What other machines can reach, and how.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Open {
+    /// The name that other machines call this one.
+    pub address: String,
+    pub tls: Tls,
+    /// In the order of [`COMPONENTS`].
+    pub components: Vec<Opened>,
+    /// On this machine alone.
+    pub status_port: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Opened {
+    pub name: &'static str,
+    /// On all interfaces.
+    pub port: u16,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Tls {
+    /// Certificates that this installation makes itself.
+    Own,
+    /// From Let's Encrypt or another that proves the name by asking.
+    Acme,
+    /// From elsewhere.
+    Files { cert: PathBuf, key: PathBuf },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenFile {
+    address: Option<String>,
+    tls: Option<Value>,
+    components: Option<Vec<String>>,
+    ports: Option<BTreeMap<String, u16>>,
+    status_port: Option<u16>,
+}
+
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
     name: Option<String>,
     folder: Option<PathBuf>,
-    open: Option<Value>,
+    open: Option<OpenFile>,
     backup: Option<BackupFile>,
     components: Option<BTreeMap<String, Option<ComponentFile>>>,
 }
@@ -95,10 +150,6 @@ pub fn load(text: &str) -> Result<Settings, Errors> {
     if !folder.is_absolute() || folder.parent().is_none() {
         check.fail("folder", "must be the whole path of a folder");
     }
-    // Not silently ignored: someone could rely on them.
-    if file.open.is_some() {
-        check.fail("open", "this version of trainset cannot do that yet");
-    }
     let backup = file.backup.unwrap_or_default();
     let keep = backup.keep.unwrap_or(KEEP);
     let backs_up_logs = backup.logs.unwrap_or(false);
@@ -130,13 +181,150 @@ pub fn load(text: &str) -> Result<Settings, Errors> {
             check.fail(&field, &format!("{other} has {} already", component.port));
         }
     }
+    let open = file.open.map(|raw| open(&mut check, raw, &components));
     check.finish(Settings {
         name,
         folder,
         keep,
         backs_up_logs,
+        open,
         components,
     })
+}
+
+fn open(check: &mut Check<'_>, raw: OpenFile, components: &[Component]) -> Open {
+    let address = raw.address.unwrap_or_default();
+    if address.is_empty() {
+        check.fail(
+            "open.address",
+            "is needed: the name that other machines call this one",
+        );
+    } else if !is_name(&address) {
+        let problem = "must be a name such as yard.example, without a port; addresses can change";
+        check.fail("open.address", problem);
+    }
+    let tls = tls(check, raw.tls);
+    let has = |name: &str| components.iter().any(|one| one.name == name);
+    let wanted: Vec<String> = match raw.components {
+        Some(named) => named,
+        None => OPENED
+            .iter()
+            .filter(|name| has(name))
+            .map(|name| name.to_string())
+            .collect(),
+    };
+    if wanted.is_empty() {
+        check.fail(
+            "open.components",
+            "name what is opened, or leave `open` out",
+        );
+    }
+    for name in &wanted {
+        if !OPENABLE.iter().any(|(openable, _)| openable == name) {
+            let problem =
+                format!("{name} cannot be opened; stationmaster, goodshed and pointsman can");
+            check.fail("open.components", &problem);
+        } else if !has(name) {
+            check.fail(
+                "open.components",
+                &format!("{name} is left out, so it cannot be opened"),
+            );
+        }
+    }
+    let mut ports = raw.ports.unwrap_or_default();
+    let status_port = raw.status_port.unwrap_or(STATUS_PORT);
+    // Every port that is taken on this machine, and by what.
+    let mut taken: BTreeMap<u16, String> = components
+        .iter()
+        .map(|one| (one.port, one.name.into()))
+        .collect();
+    if status_port == 0 || taken.insert(status_port, PROXY.into()).is_some() {
+        check.fail("open.status_port", "must be a port that nothing else has");
+    }
+    let mut opened = Vec::new();
+    for (name, usual) in OPENABLE {
+        let port = ports.remove(name);
+        let field = format!("open.ports.{name}");
+        if port == Some(0) {
+            check.fail(&field, "must be from 1 to 65535");
+        }
+        if !wanted.iter().any(|one| one == name) {
+            continue;
+        }
+        let port = port.unwrap_or(usual);
+        if let Some(other) = taken.insert(port, format!("open {name}")) {
+            check.fail(&field, &format!("{other} has {port} already"));
+        }
+        opened.push(Opened { name, port });
+    }
+    for name in ports.keys() {
+        check.fail(&format!("open.ports.{name}"), "it cannot be opened");
+    }
+    if tls == Tls::Acme {
+        let private = [".internal", ".local", ".localhost", ".home.arpa", ".test"];
+        if !address.contains('.') || private.iter().any(|end| address.ends_with(end)) {
+            let problem =
+                "nobody gives a certificate for this name; use `tls: own`, or a name that \
+                           the internet knows";
+            check.fail("open.address", problem);
+        }
+        if !opened.iter().any(|one| one.port == 443) {
+            let problem = "`acme` proves the name over port 443, so one of them needs that port";
+            check.fail("open.tls", problem);
+        }
+    }
+    Open {
+        address,
+        tls,
+        components: opened,
+        status_port,
+    }
+}
+
+/// A host name, and not an address of IPv4 or IPv6.
+fn is_name(text: &str) -> bool {
+    let is_label = |label: &str| {
+        let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+        !label.is_empty()
+            && label.len() <= 63
+            && label.chars().all(allowed)
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+    };
+    let mut labels = text.split('.');
+    let last = labels.clone().next_back().unwrap_or_default();
+    text.len() <= 253 && labels.all(is_label) && !last.chars().all(|c| c.is_ascii_digit())
+}
+
+fn tls(check: &mut Check<'_>, raw: Option<Value>) -> Tls {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Files {
+        cert: PathBuf,
+        key: PathBuf,
+    }
+    match raw {
+        None => Tls::Own,
+        Some(Value::String(word)) if word == "own" => Tls::Own,
+        Some(Value::String(word)) if word == "acme" => Tls::Acme,
+        Some(value) => match serde_json::from_value::<Files>(value) {
+            Ok(Files { cert, key }) => {
+                for (field, path) in [("cert", &cert), ("key", &key)] {
+                    if !path.is_absolute() {
+                        check.fail(&format!("open.tls.{field}"), "must be a whole path");
+                    }
+                }
+                Tls::Files { cert, key }
+            }
+            Err(_) => {
+                check.fail(
+                    "open.tls",
+                    "must be `own`, `acme`, or `{ cert: /path, key: /path }`",
+                );
+                Tls::Own
+            }
+        },
+    }
 }
 
 fn component(

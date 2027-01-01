@@ -67,7 +67,7 @@ def command(file, name, args):
     assert Path(data).is_dir(), data
     text = config.replace(f'"/var/lib/{name}"', json.dumps(data))
     text = text.replace(f'"0.0.0.0:{USUAL[name]}"', f'"127.0.0.1:{port(compose, name)}"')
-    for other in compose["services"]:
+    for other in compose["services"].keys() & USUAL.keys():
         text = text.replace(f"{other}:{USUAL[other]}", f"127.0.0.1:{port(compose, other)}")
     own = HOME / f"{name}-{os.getpid()}.yaml"
     own.write_text(text)
@@ -81,8 +81,35 @@ def command(file, name, args):
     return program + args, env, compose
 
 
+def proxy(file):
+    """Caddy, as far as trainset can tell: where it listens for trainset, and where its data is."""
+    compose = json.loads(Path(file).read_text())
+    service = compose["services"]["proxy"]
+    sources = {one["target"]: one["source"].replace("$$", "$") for one in service["volumes"]}
+    caddyfile = (Path(file).parent / sources["/etc/caddy/Caddyfile"]).read_text()
+    for name in ["/data", "/config"]:
+        assert Path(sources[name]).is_dir(), sources[name]
+    host, outside, inside = service["ports"][0].split(":")
+    assert host == "127.0.0.1" and outside == inside and f"http://:{inside}" in caddyfile, service["ports"][0]
+    return compose, caddyfile, Path(sources["/data"]), inside
+
+
+def start_proxy(file):
+    compose, caddyfile, data, status = proxy(file)
+    if "tls internal" in caddyfile:
+        root = data / "caddy/pki/authorities/local/root.crt"
+        if not root.exists():
+            root.parent.mkdir(parents=True, exist_ok=True)
+            address = [line for line in caddyfile.splitlines() if line.endswith(" {") and "." in line][0]
+            root.write_text(f"-----BEGIN CERTIFICATE-----\nof {address.split(':')[0]}\n-----END CERTIFICATE-----\n")
+    return [sys.executable, __file__, "play-proxy", status], dict(os.environ), compose
+
+
 def up(file, name):
-    program, env, compose = command(file, name, ["run", f"/etc/{name}/config.yaml"])
+    if name == "proxy":
+        program, env, compose = start_proxy(file)
+    else:
+        program, env, compose = command(file, name, ["run", f"/etc/{name}/config.yaml"])
     all = containers()
     key = f"{compose['name']}-{name}"
     if key in all:
@@ -127,6 +154,10 @@ def docker(args):
             if (HOME / "offline").exists():
                 fail("no such host")
             (HOME / "images.json").write_text(json.dumps(load(HOME / "images.json", []) + [image]))
+        case ["compose", "--file", file, "run", "--rm", "--no-deps", "--no-TTY", "proxy", "caddy", "validate", *_]:
+            proxy(file)
+            if (HOME / "refused-caddyfile").exists():
+                fail("Error: adapting config")
         case ["compose", "--file", file, "run", "--rm", "--no-deps", "--no-TTY", name, *rest]:
             program, env, compose = command(file, name, rest)
             running = containers().get(f"{compose['name']}-{name}", {}).get("state") == "running"
@@ -272,8 +303,25 @@ def serve(name, config):
     ThreadingHTTPServer((host, int(number)), Handler).serve_forever()
 
 
+def play_proxy(number):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200 if self.path == "/readyz" else 404)
+            self.send_header("content-length", "0")
+            self.end_headers()
+
+        def log_message(self, *_):
+            pass
+
+    ThreadingHTTPServer(("127.0.0.1", number), Handler).serve_forever()
+
+
 def main():
     args = sys.argv[1:]
+    if args[0] == "play-proxy":
+        return play_proxy(int(args[1]))
     if args[0] == "play":
         return play(args[1], args[2:])
     with open(HOME / "calls", "a") as calls:

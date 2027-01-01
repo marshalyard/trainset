@@ -8,8 +8,9 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use telegraph::config::parse;
 
-use crate::config::{Component, Settings, COMPONENTS};
+use crate::config::{Component, Open, Settings, Tls, COMPONENTS, PROXY};
 use crate::files::{self, sha256, Owner};
+use crate::proxy;
 
 const SET: &str = include_str!("../set.yaml");
 
@@ -32,8 +33,10 @@ pub struct Part {
     pub version: String,
     pub image: String,
     pub port: u16,
-    /// Its own config file. JSON is YAML too.
+    /// Its own config file. JSON is YAML too; the proxy has a Caddyfile.
     pub config: String,
+    /// Other files that it reads, by name. They are written next to the config file.
+    pub extra: Vec<(String, String)>,
     /// Its section of the compose file.
     service: Value,
     /// Of all of the above, and of what its `env_file` holds.
@@ -150,9 +153,17 @@ pub fn generate(settings: &Settings, keys: &Keys, user: Owner) -> Result<Generat
             image,
             port: component.port,
             config,
+            extra: Vec::new(),
             service,
             hash: sha256(&all),
         });
+    }
+    // Last, so that what it passes requests to runs when it starts.
+    if let Some(open) = &settings.open {
+        match opening(open, &mut set, settings, user) {
+            Ok(part) => parts.push(part),
+            Err(problem) => problems.push(problem),
+        }
     }
     if !problems.is_empty() {
         return Err(problems.join("\n"));
@@ -179,13 +190,126 @@ impl Part {
 
     /// The name of its config file, next to the compose file.
     pub fn file(&self) -> String {
-        format!("{}.yaml", self.name)
+        match self.name {
+            PROXY => proxy::CADDYFILE.into(),
+            name => format!("{name}.yaml"),
+        }
+    }
+
+    /// Makes it say whether it accepts its file, which `at` names in its container.
+    pub fn checks(&self) -> Vec<String> {
+        let inside = self.inside();
+        let args: &[&str] = match self.name {
+            PROXY => &[
+                "caddy",
+                "validate",
+                "--adapter",
+                "caddyfile",
+                "--config",
+                &inside,
+            ],
+            _ => &["check", &inside],
+        };
+        args.iter().map(|arg| arg.to_string()).collect()
     }
 
     /// The same file in its container.
     pub fn inside(&self) -> String {
-        inside(self.name)
+        match self.name {
+            PROXY => format!("{}/{}", proxy::INSIDE, proxy::CADDYFILE),
+            name => inside(name),
+        }
     }
+}
+
+/// The proxy, as `open` asks for it.
+fn opening(
+    open: &Open,
+    set: &mut BTreeMap<String, Tested>,
+    settings: &Settings,
+    user: Owner,
+) -> Result<Part, String> {
+    let Tested { version, digest } = set.remove(PROXY).ok_or("set.yaml has no proxy")?;
+    let image = format!("docker.io/library/caddy:{version}@{digest}");
+    let mut extra = Vec::new();
+    if let Tls::Files { cert, key } = &open.tls {
+        let read = |path: &Path| {
+            std::fs::read_to_string(path).map_err(|problem| files::at(path, &problem))
+        };
+        let cert = read(cert).map_err(|problem| format!("open.tls.cert: {problem}"))?;
+        let key = secrets(key).map_err(|problem| format!("open.tls.key: {problem}"))?;
+        extra = vec![("cert.pem".into(), cert), ("key.pem".into(), key)];
+    }
+    let config = proxy::caddyfile(open);
+    let service = proxy_service(open, &image, &extra, settings, user);
+    let mut all = format!("{version}\n{service}\n{config}");
+    for (_, content) in &extra {
+        all += content;
+    }
+    let status = open.status_port;
+    Ok(Part {
+        name: PROXY,
+        version,
+        image,
+        port: status,
+        config,
+        extra,
+        service,
+        hash: sha256(&all),
+    })
+}
+
+fn proxy_service(
+    open: &Open,
+    image: &str,
+    extra: &[(String, String)],
+    settings: &Settings,
+    user: Owner,
+) -> Value {
+    let status = open.status_port;
+    let mut ports = vec![format!("127.0.0.1:{status}:{status}")];
+    // These are for everyone, which is what `open` asks for.
+    ports.extend(
+        open.components
+            .iter()
+            .map(|one| format!("{0}:{0}", one.port)),
+    );
+    let data = settings.folder.join("data").join(PROXY);
+    let file = |name: &str| {
+        json!({
+            "type": "bind",
+            "source": format!("./{name}"),
+            "target": format!("{}/{name}", proxy::INSIDE),
+            "read_only": true,
+            "bind": { "create_host_path": false },
+        })
+    };
+    let folder = |name: &str| {
+        json!({
+            "type": "bind",
+            "source": escaped(&data.join(name)),
+            // The image declares these, and Docker would else make volumes for them.
+            "target": format!("/{name}"),
+            "bind": { "create_host_path": false },
+        })
+    };
+    let mut volumes = vec![file(proxy::CADDYFILE), folder("data"), folder("config")];
+    volumes.extend(extra.iter().map(|(name, _)| file(name)));
+    json!({
+        "image": image,
+        "user": format!("{}:{}", user.0, user.1),
+        "restart": "unless-stopped",
+        "stop_grace_period": "30s",
+        "ulimits": { "nofile": 65536 },
+        "read_only": true,
+        "cap_drop": ["ALL"],
+        // The program in the image asks for it, and does not start without.
+        "cap_add": ["NET_BIND_SERVICE"],
+        "security_opt": ["no-new-privileges:true"],
+        "ports": ports,
+        "volumes": volumes,
+        "logging": { "driver": "local" },
+    })
 }
 
 fn inside(name: &str) -> String {

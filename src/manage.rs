@@ -6,12 +6,13 @@ use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use crate::config::{Settings, COMPONENTS, TEMPLATE};
+use crate::config::{Settings, COMPONENTS, PROXY, TEMPLATE};
 use crate::docker::{starts_with_machine, Docker};
 use crate::files;
 use crate::generate::project;
 use crate::install::Ask;
 use crate::platform::{Me, Place};
+use crate::proxy;
 use crate::station::Web;
 use crate::up::{is_the_same, plan};
 
@@ -24,13 +25,14 @@ pub async fn status(settings: &Settings, me: &Me) -> Result<bool, String> {
     let containers = Docker::new(project(&settings.name))?.containers()?;
     let (place, web) = (Place::new(settings), Web::new()?);
     let mut is_well = true;
-    for component in &settings.components {
-        let name = component.name;
+    let proxy = settings.open.as_ref().map(|open| (PROXY, open.status_port));
+    let all = settings.components.iter().map(|one| (one.name, one.port));
+    for (name, port) in all.chain(proxy) {
         let there = containers.get(name);
         let state = match there {
             None => "not installed".into(),
             Some(there) if !there.is_running => "does not run".into(),
-            Some(_) => match web.is_ready(name, component.port).await {
+            Some(_) => match web.is_ready(name, port).await {
                 Ok(()) => "ready".into(),
                 Err(problem) => format!("not ready: {problem}"),
             },
@@ -41,6 +43,12 @@ pub async fn status(settings: &Settings, me: &Me) -> Result<bool, String> {
         println!("  {name:<14} {version:<8} {used:>9}  {state}");
     }
     println!("\n{} of the disk are free.", size(place.free()?));
+    if settings.open.is_some() && has_lid() && sleeps_when_closed(&logind()) {
+        eprintln!(
+            "warning: this machine sleeps when its lid is closed, and others cannot reach it then; \
+             `HandleLidSwitch=ignore` in /etc/systemd/logind.conf changes that"
+        );
+    }
     for warning in warnings {
         eprintln!("warning: {warning}");
     }
@@ -51,6 +59,39 @@ pub async fn status(settings: &Settings, me: &Me) -> Result<bool, String> {
         eprintln!("warning: Docker does not start with this machine; `systemctl enable docker.service` changes that");
     }
     Ok(is_well)
+}
+
+fn has_lid() -> bool {
+    Path::new("/proc/acpi/button/lid").exists()
+}
+
+/// What systemd's login manager is told, in the order in which it reads it.
+fn logind() -> String {
+    let main = fs::read_to_string("/etc/systemd/logind.conf").unwrap_or_default();
+    let more = fs::read_dir("/etc/systemd/logind.conf.d");
+    let mut more: Vec<PathBuf> = more
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    more.sort();
+    let more = more
+        .iter()
+        .map(|path| fs::read_to_string(path).unwrap_or_default());
+    std::iter::once(main)
+        .chain(more)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Whether closing the lid stops the machine. The last time a setting is given counts.
+pub fn sleeps_when_closed(logind: &str) -> bool {
+    let mut given = logind.lines().filter_map(|line| {
+        let (name, value) = line.split_once('=')?;
+        (name.trim() == "HandleLidSwitch").then(|| value.trim())
+    });
+    !matches!(given.next_back(), Some("ignore" | "lock"))
 }
 
 /// What a folder takes of the disk.
@@ -98,7 +139,11 @@ pub fn down(settings: &Settings) -> Result<(), String> {
 
 /// The components, from the last that starts to the first.
 pub fn in_reverse<'a>(names: impl Iterator<Item = &'a String>) -> Vec<&'a str> {
-    let at = |name: &str| COMPONENTS.iter().position(|(known, _)| *known == name);
+    // The proxy starts last, so that requests never wait for what is not there.
+    let at = |name: &str| match name {
+        PROXY => Some(COMPONENTS.len()),
+        _ => COMPONENTS.iter().position(|(known, _)| *known == name),
+    };
     let mut names: Vec<&str> = names.map(String::as_str).collect();
     names.sort_by_key(|name| std::cmp::Reverse(at(name)));
     names
@@ -139,7 +184,7 @@ pub fn remove(
     docker.remove_rest()?;
     if with_data {
         // One by one, as the folder could have something else in it.
-        for (component, _) in COMPONENTS {
+        for component in with_proxy() {
             let data = place.data(component);
             if let Ok(target) = fs::read_link(&data) {
                 println!(
@@ -152,7 +197,7 @@ pub fn remove(
         }
         let _ = fs::remove_dir(settings.folder.join("data"));
     }
-    for made in ["generated", "next", "restoring", "lock"] {
+    for made in ["generated", "next", "restoring", "lock", proxy::ROOT] {
         delete(&settings.folder.join(made))?;
     }
     // These go only if nothing is left in them.
@@ -189,6 +234,11 @@ pub fn remove(
     }
     println!("Docker, the images it fetched, and your key are still there, too.");
     Ok(())
+}
+
+/// All that has data of its own.
+pub fn with_proxy() -> impl Iterator<Item = &'static str> {
+    COMPONENTS.into_iter().map(|(name, _)| name).chain([PROXY])
 }
 
 /// Whether there is anything but backups.

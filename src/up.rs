@@ -3,15 +3,18 @@
 use std::collections::BTreeMap;
 use std::fmt::{self, Display};
 use std::fs;
+use std::io::ErrorKind;
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::Path;
 use std::time::Duration;
 
-use crate::config::Settings;
+use crate::config::{Settings, PROXY};
 use crate::docker::{starts_with_machine, Container, Docker};
 use crate::files::{self, folder};
 use crate::generate::{differences, generate, project, Generated, Part};
+use crate::manage::delete;
 use crate::platform::{owner, Me, Place};
+use crate::proxy;
 use crate::station::Station;
 
 /// Of the disk, which images and events need.
@@ -84,7 +87,11 @@ fn compare(
             Some(there) if there.version != part.version => Change::Version(there.version.clone()),
             Some(there) if there.hash != part.hash => {
                 let old = file.unwrap_or_default();
-                Change::Settings(differences(&old, &part.config))
+                match part.name {
+                    // Its file is not one of settings by name.
+                    PROXY if old != part.config => Change::Settings(vec!["what is open".into()]),
+                    _ => Change::Settings(differences(&old, &part.config)),
+                }
             }
             _ if file.as_ref() != Some(&part.config) => Change::Edited,
             Some(there) if !there.is_running => Change::Start,
@@ -151,13 +158,16 @@ pub async fn up(settings: &Settings, me: &Me, patience: Duration) -> Result<(), 
     let containers = docker.containers()?;
     is_the_same(settings, &containers, &place)?;
     place.make_keys(me)?;
+    if settings.open.is_some() {
+        place.make_proxy_folders(me)?;
+    }
     let owner = owner(me)?;
     let generated = generate(settings, &place.told_keys()?, me.containers)?;
     for warning in &generated.warnings {
         eprintln!("warning: {warning}");
     }
     let plan = compare(&generated, &containers, &place)?;
-    ports(&generated, &containers)?;
+    ports(settings, &generated, &containers)?;
     // All of them before anything stops.
     for part in changed(&generated, &plan) {
         docker.fetch(&part.image)?;
@@ -187,6 +197,12 @@ pub async fn up(settings: &Settings, me: &Me, patience: Duration) -> Result<(), 
     for (name, _, change) in &plan.0 {
         if *change == Change::Remove {
             up.docker.remove(name)?;
+            if name == PROXY {
+                // Its certificates stay with its data.
+                for file in [proxy::CADDYFILE, "cert.pem", "key.pem"] {
+                    delete(&live.join(file))?;
+                }
+            }
             println!("  {name:<14} removed; its data stays");
         }
     }
@@ -196,8 +212,7 @@ pub async fn up(settings: &Settings, me: &Me, patience: Duration) -> Result<(), 
     for part in &generated.parts {
         let change = plan.of(part.name);
         if change.is_some() {
-            up.place
-                .write_config(&live.join(part.file()), &part.config, me)?;
+            up.write(&live, part)?;
             if later(part) {
                 up.check(&live, part)?;
             }
@@ -213,6 +228,7 @@ pub async fn up(settings: &Settings, me: &Me, patience: Duration) -> Result<(), 
         };
         println!("  {:<14} {:<8} {state}", part.name, part.version);
     }
+    proxy::publish_root(settings.open.as_ref(), &settings.folder)?;
     if !starts_with_machine() {
         eprintln!(
             "warning: Docker does not start with this machine, so nothing would run after a restart; \
@@ -233,19 +249,42 @@ fn port_of(generated: &Generated, name: &str) -> u16 {
 }
 
 /// Finds out now if another program has a port, and not when half of it runs.
-fn ports(generated: &Generated, containers: &BTreeMap<String, Container>) -> Result<(), String> {
+fn ports(
+    settings: &Settings,
+    generated: &Generated,
+    containers: &BTreeMap<String, Container>,
+) -> Result<(), String> {
     for part in &generated.parts {
         let has_it = containers
             .get(part.name)
             .is_some_and(|there| there.is_running);
-        if !has_it && TcpListener::bind((Ipv4Addr::LOCALHOST, part.port)).is_err() {
-            let (name, port) = (part.name, part.port);
-            return Err(format!(
-                "port {port} is taken by another program; choose one with components.{name}.port"
-            ));
+        if has_it {
+            continue;
+        }
+        let (name, port) = (part.name, part.port);
+        let field = match name {
+            PROXY => "open.status_port".into(),
+            name => format!("components.{name}.port"),
+        };
+        free(Ipv4Addr::LOCALHOST, port, &field)?;
+        if let Some(open) = settings.open.as_ref().filter(|_| name == PROXY) {
+            for one in &open.components {
+                let field = format!("open.ports.{}", one.name);
+                free(Ipv4Addr::UNSPECIFIED, one.port, &field)?;
+            }
         }
     }
     Ok(())
+}
+
+fn free(at: Ipv4Addr, port: u16, field: &str) -> Result<(), String> {
+    match TcpListener::bind((at, port)) {
+        // Only root may try the low ones, which says nothing about who has them.
+        Err(problem) if problem.kind() != ErrorKind::PermissionDenied => Err(format!(
+            "port {port} is taken by another program; choose one with {field}"
+        )),
+        _ => Ok(()),
+    }
 }
 
 struct Up<'a> {
@@ -260,16 +299,28 @@ impl Up<'_> {
     fn write_all(&self, to: &Path, generated: &Generated) -> Result<(), String> {
         folder(to, 0o755, None)?;
         for part in &generated.parts {
-            self.place
-                .write_config(&to.join(part.file()), &part.config, self.me)?;
+            self.write(to, part)?;
         }
         self.place
             .write_config(&to.join(COMPOSE), &generated.compose, self.me)
     }
 
+    fn write(&self, to: &Path, part: &Part) -> Result<(), String> {
+        let config = (part.file(), &part.config);
+        let extra = part
+            .extra
+            .iter()
+            .map(|(name, content)| (name.clone(), content));
+        for (name, content) in std::iter::once(config).chain(extra) {
+            self.place.write_config(&to.join(name), content, self.me)?;
+        }
+        Ok(())
+    }
+
     /// Lets a component read its new file.
     fn check(&self, from: &Path, part: &Part) -> Result<(), String> {
-        let args = ["check", &part.inside()];
+        let args = part.checks();
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let checked = self.docker.once(&from.join(COMPOSE), part.name, &args);
         checked.map(drop).map_err(|problem| {
             format!(
@@ -323,7 +374,8 @@ impl Up<'_> {
         }
         self.station.make_default_tenant().await?;
         for part in &generated.parts {
-            if part.name == "stationmaster" {
+            // The proxy says nothing to stationmaster, and nothing asks it who it is.
+            if part.name == "stationmaster" || part.name == PROXY {
                 continue;
             }
             let key = self.place.public_key(part.name)?;

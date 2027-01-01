@@ -117,6 +117,43 @@ The exception is roundhouse when it or goodshed does not run yet, as it checks f
 checked just before it starts. Then only the components that differ are restarted, one after the other. If one is not ready after 60 seconds, or
 `TRAINSET_PATIENCE`, `up` stops there and shows what it wrote.
 
+## Opening it to other machines
+
+At first only this machine can reach the platform. `open` starts a proxy, [Caddy](https://caddyserver.com), that adds
+TLS on ports of its own:
+
+```yaml
+open:
+  address: yard.example   # a name, as addresses change
+```
+
+Then `sudo trainset up`. It says where each one is reached, and what other machines have to do.
+
+| Opened | Port | What gets through |
+|---|---|---|
+| pointsman | 443 | `/events` and `/tenants/<tenant>/events` |
+| goodshed | 8443 | the registry, `/v2/` |
+| stationmaster, if named in `components` | 8444 | its API, `/v1/` |
+
+Everything else, such as `/metrics`, stays on this machine, and so do all other ports. What a caller may do,
+stationmaster decides as before.
+
+| `tls` | For | What it needs |
+|---|---|---|
+| `own`, the default | a home network | each other machine trusts the certificate once; `up` shows the commands |
+| `acme` | a server with a public name | port 443 reachable from the internet |
+| `{ cert: /path, key: /path }` | certificates from elsewhere, such as [Tailscale](https://tailscale.com/kb/1153/enabling-https) | renewing them, and `sudo trainset up` after that. Only root may read the key |
+
+- **Think before you open it to the internet.** marshalyard is a learning project and has had no review for that.
+- **A firewall may not help:** ports that Docker opens [pass by some](https://docs.docker.com/engine/network/packet-filtering-firewalls/),
+  such as `ufw`.
+- **The name has to lead here,** by your router or a private network. trainset does not do that.
+- **To sign in at goodshed from elsewhere,** a token from this machine is needed:
+  `ssh yard.example sudo trainset token --for goodshed | docker login yard.example:8443 -u token --password-stdin`.
+  An image that is pushed as `yard.example:8443/default/resize` is `goodshed:8070/default/resize` where you declare a
+  function.
+- **A laptop** stops being reachable when it sleeps. `status` warns if closing its lid does that.
+
 ## Where everything is
 
 | | |
@@ -126,7 +163,7 @@ checked just before it starts. Then only the components that differ are restarte
 | `/var/lib/marshalyard/data/` | what each component stores, with its private key |
 | `~/.config/marshalyard/operator.key` | who you are to the platform. Whoever has it can do everything |
 
-- **Only this machine can reach the platform.** Its ports are bound to `127.0.0.1`, which matters because ports that Docker
+- **Only this machine can reach the platform,** unless you [open it](#opening-it-to-other-machines). Its ports are bound to `127.0.0.1`, which matters because ports that Docker
   opens [pass by some firewalls](https://docs.docker.com/engine/network/packet-filtering-firewalls/).
 - **It runs without trainset.** `docker compose --file /var/lib/marshalyard/generated/compose.yaml ps` and Docker's other
   commands work as usual, and Docker starts everything again with the machine. `up` warns if Docker itself does not start then.
@@ -185,7 +222,8 @@ components one after the other, stationmaster first. If there is nothing to chan
 
 - **The newest 5 are kept,** or as many as `backup: { keep: … }` says. Files that trainset did not name stay.
 - **A backup holds private keys** and is not encrypted. Only root can read it. It is on the same disk, so copy it elsewhere.
-- **In it** are `trainset.yaml` and what stationmaster, goodshed, signalbox and pointsman store, with all components' keys. logbook's lines are
+- **In it** are `trainset.yaml` and what stationmaster, goodshed, signalbox and pointsman store, with all components' keys, and the proxy's
+  certificates, so that other machines need not trust new ones. logbook's lines are
   left out, unless `backup: { logs: true }`.
   Your own key and each `env_file` are not. roundhouse fetches and compiles its functions again.
 - **A restore replaces nothing.** To go back, make another backup, `trainset remove --data`, and restore the older one. It
@@ -210,7 +248,7 @@ warning.
 1. `up` and `plan`. Working.
 2. An installer that also brings Docker, `status`, `down` and `remove`. Working.
 3. Backups, working, and updates.
-4. Access from other machines, with TLS.
+4. Access from other machines, with TLS. Working.
 
 ## License
 

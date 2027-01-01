@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use telegraph::identity::{Identity, Key, SHORT, SIGN_IN};
 
-use crate::config::{Settings, COMPONENTS};
+use crate::config::{Settings, COMPONENTS, PROXY};
 use crate::files::{self, folder, Owner};
 use crate::generate::Keys;
 
@@ -171,6 +171,15 @@ impl Place {
         for (component, _) in COMPONENTS {
             folder(&self.data(component), 0o700, me.component())?;
             make(&self.key(component), me.component())?;
+        }
+        Ok(())
+    }
+
+    /// Where the proxy keeps its certificates and what Caddy remembers.
+    pub fn make_proxy_folders(&self, me: &Me) -> Result<(), String> {
+        let proxy = self.data(PROXY);
+        for path in [proxy.clone(), proxy.join("data"), proxy.join("config")] {
+            folder(&path, 0o700, me.component())?;
         }
         Ok(())
     }

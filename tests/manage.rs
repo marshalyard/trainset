@@ -243,3 +243,22 @@ fn a_token_is_the_owners_and_for_one_component() {
         assert_eq!(to.unwrap() - from.unwrap(), seconds);
     }
 }
+
+#[test]
+fn a_laptop_that_sleeps_when_closed_is_noticed() {
+    let sleeps = |files: &[&str]| trainset::manage::sleeps_when_closed(&files.join("\n"));
+    // What systemd does if nothing is said.
+    assert!(sleeps(&[]));
+    assert!(sleeps(&["[Login]", "#HandleLidSwitch=ignore"]));
+    assert!(!sleeps(&["[Login]", "HandleLidSwitch=ignore"]));
+    assert!(!sleeps(&[
+        "HandleLidSwitch=suspend",
+        " HandleLidSwitch = lock "
+    ]));
+    assert!(sleeps(&[
+        "HandleLidSwitch=ignore",
+        "HandleLidSwitch=hibernate"
+    ]));
+    // Another setting, for a laptop with a power cable, does not decide alone.
+    assert!(sleeps(&["HandleLidSwitchExternalPower=ignore"]));
+}

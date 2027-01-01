@@ -1,7 +1,9 @@
 //! What `trainset.yaml` can say, and what is made of it.
 
+use std::os::unix::fs::PermissionsExt;
+
 use serde_json::{json, Value};
-use trainset::config::{load, COMPONENTS, TEMPLATE};
+use trainset::config::{load, Tls, COMPONENTS, TEMPLATE};
 use trainset::files::Owner;
 use trainset::generate::{differences, generate, set, Generated, Keys};
 use trainset::platform::home_of;
@@ -91,8 +93,6 @@ fn mistakes_are_named_together() {
         "{ components: { stationmaster: { enabled: false } } }",
         &["the others need it"],
     );
-    // Better than doing less than it says.
-    refused("{ open: { tls: own } }", &["open:"]);
     refused(
         "{ backup: { keep: 0 } }",
         &["backup.keep: must be 1 or more"],
@@ -299,7 +299,9 @@ fn tested_versions_are_named_by_digest_and_others_come_with_a_warning() {
 fn the_set_has_every_component_with_a_digest() {
     let set = set().unwrap();
     assert!(COMPONENTS.iter().all(|(name, _)| set.contains_key(*name)));
-    assert_eq!(set.len(), COMPONENTS.len());
+    // And the proxy that `open` starts.
+    assert!(set.contains_key("proxy"));
+    assert_eq!(set.len(), COMPONENTS.len() + 1);
     for (name, tested) in set {
         let digits = tested.digest.strip_prefix("sha256:").unwrap();
         assert!(digits.len() == 64 && !tested.version.is_empty(), "{name}");
@@ -372,4 +374,220 @@ fn signalbox_is_told_where_logbook_is_to_ask_how_it_is() {
     // One that is left out would never be ready, so it is not named.
     let without = made("{ components: { logbook: { enabled: false } } }");
     assert!(config(&without, "signalbox")["logbook"].is_null());
+}
+
+fn part<'a>(made: &'a Generated, name: &str) -> &'a trainset::generate::Part {
+    made.parts.iter().find(|part| part.name == name).unwrap()
+}
+
+const OPEN: &str = "open: { address: yard.example }";
+
+#[test]
+fn nothing_is_opened_unless_asked() {
+    assert!(load("").unwrap().open.is_none());
+    let made = made("");
+    assert!(made.parts.iter().all(|part| part.name != "proxy"));
+    assert!(!made.compose.contains("0.0.0.0") && !made.compose.contains("\"443:443\""));
+}
+
+#[test]
+fn goodshed_and_pointsman_are_opened_unless_said() {
+    let open = load(OPEN).unwrap().open.unwrap();
+    assert_eq!(open.address, "yard.example");
+    assert_eq!(open.tls, Tls::Own);
+    let opened: Vec<_> = open
+        .components
+        .iter()
+        .map(|one| (one.name, one.port))
+        .collect();
+    assert_eq!(opened, [("goodshed", 8443), ("pointsman", 443)]);
+
+    let text = "open: { address: yard.example, components: [stationmaster], ports: { stationmaster: 9000 } }";
+    let open = load(text).unwrap().open.unwrap();
+    let opened: Vec<_> = open
+        .components
+        .iter()
+        .map(|one| (one.name, one.port))
+        .collect();
+    assert_eq!(opened, [("stationmaster", 9000)]);
+
+    // One that is left out is not opened by default.
+    let text = format!("{OPEN}\ncomponents: {{ goodshed: {{ enabled: false }} }}");
+    assert_eq!(load(&text).unwrap().open.unwrap().components.len(), 1);
+}
+
+#[test]
+fn what_cannot_be_opened_is_refused() {
+    refused("open: {}", &["open.address"]);
+    for address in [
+        "192.168.1.2",
+        "https://yard.example",
+        "yard.example:443",
+        "a b",
+        "::1",
+    ] {
+        let text = format!("open: {{ address: '{address}' }}");
+        refused(&text, &["open.address: must be a name"]);
+    }
+    refused(
+        "open: { address: yard.example, components: [] }",
+        &["open.components"],
+    );
+    refused(
+        "open: { address: yard.example, components: [roundhouse, signalbox, logbook] }",
+        &[
+            "roundhouse cannot be opened",
+            "signalbox cannot be opened",
+            "logbook cannot be opened",
+        ],
+    );
+    refused(
+        "open: { address: yard.example, components: [goodshed] }\ncomponents: { goodshed: { enabled: false } }",
+        &["goodshed is left out"],
+    );
+    refused(
+        "open: { address: yard.example, ports: { pointsman: 8443 } }",
+        &["8443 already"],
+    );
+    // A port of this machine alone cannot be open to all, too.
+    refused(
+        "open: { address: yard.example, ports: { pointsman: 8080 } }",
+        &["8080 already"],
+    );
+    refused(
+        "open: { address: yard.example, ports: { pointsman: 0 } }",
+        &["open.ports.pointsman"],
+    );
+    refused(
+        "open: { address: yard.example, ports: { logbook: 9000 } }",
+        &["open.ports.logbook"],
+    );
+    refused("open: { address: yard.example, tls: none }", &["tls"]);
+    refused(
+        "open: { address: yard.example, tls: { cert: a.pem, key: /k.pem } }",
+        &["open.tls.cert"],
+    );
+    refused(
+        "open: { address: yard.example, nonsense: 1 }",
+        &["nonsense"],
+    );
+}
+
+#[test]
+fn a_certificate_from_the_internet_needs_a_public_name_and_port_443() {
+    assert!(load("open: { address: yard.example.com, tls: acme }").is_ok());
+    for address in [
+        "yard",
+        "yard.internal",
+        "yard.local",
+        "yard.home.arpa",
+        "x.localhost",
+    ] {
+        let text = format!("open: {{ address: {address}, tls: acme }}");
+        refused(&text, &["open.address: nobody gives a certificate"]);
+    }
+    let text = "open: { address: yard.example.com, tls: acme, components: [goodshed] }";
+    refused(text, &["port 443"]);
+}
+
+#[test]
+fn the_proxy_passes_on_only_what_is_meant_for_others() {
+    let text = "open: { address: yard.example, components: [stationmaster, goodshed, pointsman] }";
+    let made = made(text);
+    let proxy = part(&made, "proxy");
+    let caddy = &proxy.config;
+    for said in [
+        "yard.example:443",
+        "yard.example:8443",
+        "yard.example:8444",
+        "tls internal",
+        "admin off",
+        "protocols h1 h2",
+        "reverse_proxy pointsman:8080",
+        "reverse_proxy goodshed:8070",
+        "reverse_proxy stationmaster:8060",
+        "path /events /tenants/*/events",
+        "path /v2/*",
+        "path /v1/*",
+        "respond 404",
+    ] {
+        assert!(caddy.contains(said), "{said} is not in:\n{caddy}");
+    }
+    for never in ["roundhouse", "logbook", "signalbox", "metrics"] {
+        assert!(!caddy.contains(never), "{caddy}");
+    }
+    assert!(
+        proxy.image.starts_with("docker.io/library/caddy:") && proxy.image.contains("@sha256:")
+    );
+
+    let compose: Value = serde_json::from_str(&made.compose).unwrap();
+    let service = &compose["services"]["proxy"];
+    assert_eq!(
+        service["ports"],
+        json!(["127.0.0.1:8020:8020", "8444:8444", "8443:8443", "443:443"])
+    );
+    assert_eq!(service["cap_drop"], json!(["ALL"]));
+    assert_eq!(service["cap_add"], json!(["NET_BIND_SERVICE"]));
+    assert_eq!(service["read_only"], true);
+    assert_eq!(service["user"], "65532:65532");
+    // Every other port stays on this machine.
+    for (name, service) in compose["services"].as_object().unwrap() {
+        for port in service["ports"].as_array().unwrap() {
+            let port = port.as_str().unwrap();
+            assert!(
+                name == "proxy" || port.starts_with("127.0.0.1:"),
+                "{name} {port}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_change_of_what_is_open_restarts_the_proxy_alone() {
+    let before = made(OPEN);
+    let after = made("open: { address: other.example }");
+    for (old, new) in before.parts.iter().zip(&after.parts) {
+        assert_eq!(old.hash != new.hash, old.name == "proxy", "{}", old.name);
+    }
+}
+
+#[test]
+fn certificates_from_elsewhere_are_given_to_the_proxy() {
+    let folder = tempfile::tempdir().unwrap();
+    let (cert, key) = (
+        folder.path().join("cert.pem"),
+        folder.path().join("key.pem"),
+    );
+    std::fs::write(&cert, "the certificate").unwrap();
+    std::fs::write(&key, "the key").unwrap();
+    let text = format!(
+        "open: {{ address: yard.example, tls: {{ cert: '{}', key: '{}' }} }}",
+        cert.display(),
+        key.display()
+    );
+    let mode = |mode| std::fs::set_permissions(&key, std::fs::Permissions::from_mode(mode));
+    mode(0o644).unwrap();
+    let problem = generate(&load(&text).unwrap(), &keys(), Owner(65532, 65532)).unwrap_err();
+    assert!(
+        problem.contains("open.tls.key") && problem.contains("others can read"),
+        "{problem}"
+    );
+    mode(0o600).unwrap();
+
+    let first = made(&text);
+    let proxy = part(&first, "proxy");
+    assert!(proxy
+        .config
+        .contains("tls /etc/caddy/cert.pem /etc/caddy/key.pem"));
+    assert_eq!(
+        proxy.extra,
+        [
+            ("cert.pem".to_string(), "the certificate".to_string()),
+            ("key.pem".to_string(), "the key".to_string())
+        ]
+    );
+    assert!(!first.compose.contains("the key"));
+
+    std::fs::write(&cert, "a renewed certificate").unwrap();
+    assert_ne!(part(&made(&text), "proxy").hash, proxy.hash);
 }

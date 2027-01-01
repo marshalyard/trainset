@@ -5,6 +5,13 @@
 # folder: /var/lib/marshalyard  # everything that the components store
 # backup: { keep: 5 }           # `trainset backup` deletes older ones; `logs: true` puts logbook's lines in too
 
+# open:                         # without this, only this machine can reach the platform
+#   address: yard.example       # the name that other machines call this one
+#   tls: own                    # or acme, or { cert: /path, key: /path }
+#   components: [goodshed, pointsman]  # stationmaster can be opened too
+#   ports: { goodshed: 8443, pointsman: 443 }  # stationmaster: 8444
+#   status_port: 8020           # on this machine alone, where trainset asks the proxy whether it runs
+
 # components:                   # stationmaster, goodshed, logbook, signalbox, roundhouse and pointsman
 #   goodshed:
 #     enabled: true             # false leaves it out; its data stays

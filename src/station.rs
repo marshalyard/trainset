@@ -10,6 +10,8 @@ use telegraph::client::{describe, http, Http};
 use telegraph::guard::component;
 use telegraph::identity::{Identity, Name};
 
+use crate::config::PROXY;
+
 /// For one request, to this machine.
 const TIMEOUT: Duration = Duration::from_secs(10);
 const MOST: usize = 4 << 20;
@@ -92,7 +94,8 @@ impl Web {
         if status != StatusCode::OK {
             return Err(format!("it answers {}", status.as_u16()));
         }
-        if component == "stationmaster" {
+        // The proxy says nothing to stationmaster.
+        if component == "stationmaster" || component == PROXY {
             return Ok(());
         }
         let (_, metrics) = self.get(port, "/metrics").await?;

@@ -132,6 +132,47 @@ open=$(sudo ss -Hltn | awk '{print $4}' | grep -E ':(8030|8050|8060|8070|8080|80
 code=$(curl -s -o /dev/null -w '%{http_code}' -d '{}' http://127.0.0.1:8080/events)
 [ "$code" = 401 ] || fail "an event without a token got $code"
 
+step "opened, others reach it over TLS and nothing more"
+sudo cp "$settings" "$work/closed.yaml"
+# What else listens there, if anything, as `up` then refuses.
+sudo ss -Hltnp | grep -E ':(443|8443) ' || true
+# As another machine would: by a name, and not over 127.0.0.1, for which Docker checks no certificate.
+address=$(hostname -I | awk '{print $1}')
+echo "$address yard.internal" | sudo tee -a /etc/hosts >/dev/null
+printf 'open:\n  address: yard.internal\n' | sudo tee -a "$settings" >/dev/null
+sudo trainset up | tee "$work/said"
+grep -q "https://yard.internal:443" "$work/said" || fail "it did not say where pointsman is"
+[ "$(running | wc -l)" = 7 ] || fail "the proxy does not run"
+reach() { curl -s --cacert $yard/ca.crt -o /dev/null -w '%{http_code}' --path-as-is "$@"; }
+for path in /metrics /readyz /healthz /v2/../metrics; do
+  for at in https://yard.internal https://yard.internal:8443; do
+    [ "$(reach "$at$path")" = 404 ] || fail "$at$path can be reached"
+  done
+done
+[ "$(reach -d '{}' https://yard.internal/events)" = 401 ] || fail "an event without a token was not refused"
+[ "$(reach https://yard.internal:8443/v2/)" = 401 ] || fail "goodshed let a stranger in"
+sudo install -D -m 644 $yard/ca.crt /etc/docker/certs.d/yard.internal:8443/ca.crt
+trainset token --for goodshed | sudo docker login yard.internal:8443 -u token --password-stdin
+# A layer of some size that does not compress.
+mkdir "$work/layer" && head -c 200000000 /dev/urandom >"$work/layer/large"
+printf 'FROM scratch\nCOPY large /\n' >"$work/layer/Dockerfile"
+image=yard.internal:8443/default/large:v1
+sudo docker build --quiet --tag $image "$work/layer"
+sudo docker push --quiet $image
+sudo docker image rm $image
+sudo docker pull --quiet $image
+sudo docker image rm $image
+sudo docker logout yard.internal:8443
+sudo rm -r /etc/docker/certs.d/yard.internal:8443
+sudo cp "$work/closed.yaml" "$settings"
+sudo trainset up
+[ "$(running | wc -l)" = 6 ] || fail "the proxy still runs"
+[ ! -e $yard/ca.crt ] || fail "the certificate is still offered"
+open=$(sudo ss -Hltn | awk '{print $4}' | grep -E ':(443|8443)$' || true)
+[ -z "$open" ] || fail "still open: $open"
+sudo sed -i '/ yard.internal$/d' /etc/hosts
+before=$(running)
+
 step "installing it again changes nothing"
 before=$(running)
 sudo trainset plan | grep -q "Everything is as the file says" || fail "there is something to change"
