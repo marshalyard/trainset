@@ -82,6 +82,11 @@ fn compare(
     let mut plan = Vec::new();
     for part in &generated.parts {
         let file = files::read(&place.generated().join(part.file()))?;
+        let mut others_differ = false;
+        for (name, content) in &part.extra {
+            let there = files::read(&place.generated().join(name))?;
+            others_differ |= there.as_ref() != Some(content);
+        }
         let change = match containers.get(part.name) {
             None => Change::Install,
             Some(there) if there.version != part.version => Change::Version(there.version.clone()),
@@ -90,10 +95,16 @@ fn compare(
                 match part.name {
                     // Its file is not one of settings by name.
                     PROXY if old != part.config => Change::Settings(vec!["what is open".into()]),
-                    _ => Change::Settings(differences(&old, &part.config)),
+                    _ => {
+                        let mut all = differences(&old, &part.config);
+                        if all.is_empty() && others_differ && part.name == "gatehouse" {
+                            all.push("API documents".into());
+                        }
+                        Change::Settings(all)
+                    }
                 }
             }
-            _ if file.as_ref() != Some(&part.config) => Change::Edited,
+            _ if file.as_ref() != Some(&part.config) || others_differ => Change::Edited,
             Some(there) if !there.is_running => Change::Start,
             Some(_) => continue,
         };

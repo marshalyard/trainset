@@ -1,5 +1,6 @@
 //! Sets up marshalyard on one Linux machine, and keeps it as one file says.
 
+mod apis;
 pub mod backup;
 pub mod config;
 pub mod docker;

@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use telegraph::config::parse;
 
+use crate::apis;
 use crate::config::{Component, Open, Settings, Tls, COMPONENTS, MANAGE_PORT, PROXY};
 use crate::files::{self, sha256, Owner};
 use crate::proxy;
@@ -174,6 +175,13 @@ pub fn generate(settings: &Settings, keys: &Keys, user: Owner) -> Result<Generat
             config.insert("logbook".into(), json!({ "url": "http://logbook:8030" }));
         }
         merge(&mut config, &component.config);
+        let mut extra = Vec::new();
+        if name == "gatehouse" {
+            match apis::take(&mut config) {
+                Ok(copies) => extra = copies,
+                Err(wrong) => problems.extend(wrong),
+            }
+        }
         let config = pretty(&Value::Object(config));
         let mut service = service(component, &image, settings, user);
         if let Some(open) = behind.filter(|_| name == "gatehouse") {
@@ -182,7 +190,21 @@ pub fn generate(settings: &Settings, keys: &Keys, user: Owner) -> Result<Generat
                 front(open): { "ipv4_address": open.subnet.gatehouse(), "aliases": [proxy::GATEHOUSE] },
             });
         }
+        if let Some(volumes) = service["volumes"].as_array_mut() {
+            for (file, _) in &extra {
+                volumes.push(json!({
+                    "type": "bind",
+                    "source": format!("./{file}"),
+                    "target": format!("/etc/{name}/{file}"),
+                    "read_only": true,
+                    "bind": { "create_host_path": false },
+                }));
+            }
+        }
         let mut all = format!("{version}\n{service}\n{config}");
+        for (_, content) in &extra {
+            all += content;
+        }
         if let Some(path) = &component.env_file {
             match secrets(path) {
                 Ok(secrets) => all += &secrets,
@@ -196,7 +218,7 @@ pub fn generate(settings: &Settings, keys: &Keys, user: Owner) -> Result<Generat
             port: component.manage_port.unwrap_or(component.port),
             also: component.manage_port.map(|_| component.port),
             config,
-            extra: Vec::new(),
+            extra,
             service,
             hash: sha256(&all),
         });

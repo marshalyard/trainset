@@ -139,9 +139,22 @@ sudo ss -Hltnp | grep -E ':(443|8443) ' || true
 # As another machine would: by a name, and not over 127.0.0.1, for which Docker checks no certificate.
 address=$(hostname -I | awk '{print $1}')
 echo "$address yard.internal" | sudo tee -a /etc/hosts >/dev/null
+# An API from a document, which gatehouse gets a copy of.
+cat >"$work/api.yaml" <<'EOF'
+openapi: 3.1.0
+info: { title: Orders, version: "1" }
+paths:
+  /total:
+    post:
+      operationId: total
+      x-marshalyard: { function: order-total, access: public }
+      parameters:
+        - { name: n, in: query, schema: { type: integer } }
+      requestBody: { required: true, content: { application/json: {} } }
+EOF
 # A route of the API gateway to the function, at a name of its own.
 echo "$address shop.internal" | sudo tee -a /etc/hosts >/dev/null
-sudo tee -a "$settings" >/dev/null <<'EOF'
+sudo tee -a "$settings" >/dev/null <<EOF
 open:
   address: yard.internal
   components: [goodshed, pointsman, gatehouse]
@@ -154,6 +167,8 @@ components:
           routes:
             total: { host: shop.internal, path: /total, to: order-total, access: public }
             mine: { host: shop.internal, path: /mine, to: order-total, access: stationmaster }
+          apis:
+            orders: { host: shop.internal, path: /api, spec: '$work/api.yaml' }
 EOF
 sudo trainset up | tee "$work/said"
 grep -q "https://yard.internal:443" "$work/said" || fail "it did not say where pointsman is"
@@ -170,6 +185,11 @@ done
 answer=$(curl -s --cacert $yard/ca.crt -H 'content-type: application/json' \
   -d '{"items":[{"price":5,"quantity":2}]}' https://shop.internal/total)
 echo "$answer" | grep -q '"total":10' || fail "the function did not answer through gatehouse: $answer"
+answer=$(curl -s --cacert $yard/ca.crt -H 'content-type: application/json' \
+  -d '{"items":[{"price":5,"quantity":2}]}' 'https://shop.internal/api/total?n=1')
+echo "$answer" | grep -q '"total":10' || fail "the function did not answer through the API: $answer"
+[ "$(reach -H 'content-type: application/json' -d '{}' 'https://shop.internal/api/total?n=x')" = 400 ] \
+  || fail "a parameter that does not fit was let through"
 [ "$(reach https://shop.internal/mine)" = 401 ] || fail "a private route let a stranger in"
 [ "$(reach https://shop.internal/metrics)" = 404 ] || fail "gatehouse's metrics can be reached"
 if curl -s --cacert $yard/ca.crt --resolve "nobody.internal:443:$address" https://nobody.internal/; then

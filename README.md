@@ -175,6 +175,19 @@ components:
 
 Then `https://shop.example/orders/42` runs the function `order-total`.
 
+**An API from an [OpenAPI document](https://github.com/marshalyard/gatehouse#from-an-openapi-document)** names its
+file on this machine, with a whole path:
+
+```yaml
+      tenants:
+        default:
+          apis:
+            catalog: { host: shop.example, path: /api, spec: /etc/marshalyard/catalog.yaml }
+```
+
+gatehouse gets a copy, which the next `up` renews when the file has changed. `plan` says so first. The file is not part
+of a backup, so keep it where you keep `trainset.yaml`.
+
 - **`shop.example` has to lead here** too. It shares port 443 with pointsman, which keeps `open.address` there.
 - **Certificates** for such names are made when a name is first used, and only for names that gatehouse serves. With
   `cert` and `key`, yours has to cover them.

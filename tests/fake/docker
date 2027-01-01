@@ -63,8 +63,15 @@ def command(file, name, args):
     """How to run a component with its file, with the names and paths of this machine."""
     compose = json.loads(Path(file).read_text())
     service = compose["services"][name]
-    config_mount, data_mount = service["volumes"]
+    config_mount, data_mount, *copies = service["volumes"]
     config = (Path(file).parent / config_mount["source"]).read_text()
+    # Other files beside it, such as the documents of APIs, where a real program can read them.
+    for one in copies:
+        source = Path(file).parent / one["source"]
+        assert source.is_file(), source
+        here = HOME / f"{os.getpid()}-{source.name}"
+        here.write_text(source.read_text())
+        config = config.replace(json.dumps(one["target"]), json.dumps(str(here)))
     data = data_mount["source"].replace("$$", "$")
     assert Path(data).is_dir(), data
     text = config.replace(f'"/var/lib/{name}"', json.dumps(data))

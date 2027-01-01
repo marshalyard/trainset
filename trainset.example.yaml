@@ -42,5 +42,7 @@
 #       hosts: { shop.example: { tenant: default } }
 #       tenants:
 #         default:
+#           apis:                 # from an OpenAPI document; `spec` is a file of this machine
+#             catalog: { host: shop.example, path: /api, spec: /etc/marshalyard/catalog.yaml }
 #           routes:
 #             orders: { host: shop.example, path: "/orders/*", to: order-total, access: public }
