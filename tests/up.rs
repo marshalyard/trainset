@@ -45,7 +45,10 @@ fn keys_and_settings_are_for_nobody_else() {
     machine.up();
     for name in ALL {
         assert_eq!(machine.mode(&format!("yard/data/{name}")), 0o700);
-        let config = format!("yard/generated/{name}.yaml");
+        let config = match name {
+            "gatehouse" => "yard/generated/gatehouse/config.yaml".to_string(),
+            name => format!("yard/generated/{name}.yaml"),
+        };
         assert_eq!(machine.mode(&config) & 0o007, 0);
     }
     assert_eq!(

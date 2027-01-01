@@ -130,6 +130,14 @@ impl Docker {
         Ok(())
     }
 
+    /// Makes a component read its files again.
+    pub fn hang_up(&self, component: &str) -> Result<(), String> {
+        for id in self.ids(component)?.lines() {
+            docker(&["kill", "--signal", "HUP", id])?;
+        }
+        Ok(())
+    }
+
     /// Starts a component that was stopped, as it was.
     pub fn go_on(&self, component: &str) -> Result<(), String> {
         for id in self.ids(component)?.lines() {

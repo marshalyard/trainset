@@ -6,12 +6,12 @@ use std::fs;
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::config::{Settings, PROXY};
 use crate::docker::{starts_with_machine, Container, Docker};
 use crate::files::{self, folder};
-use crate::generate::{differences, generate, project, Generated, Part};
+use crate::generate::{differences, generate, own_folder, project, Generated, Part};
 use crate::manage::delete;
 use crate::platform::{owner, Me, Place};
 use crate::proxy;
@@ -30,6 +30,8 @@ pub enum Change {
     Version(String),
     /// The settings that differ. None are named if it is something outside of its own file.
     Settings(Vec<String>),
+    /// Only what it can read again while it runs, by name. None are named if it was cut off.
+    Again(Vec<String>),
     /// Someone changed a generated file.
     Edited,
     /// Nobody wants it any more.
@@ -65,6 +67,13 @@ impl Display for Plan {
                 Change::Settings(all) => {
                     writeln!(to, "restart with a change of {}", all.join(", "))?;
                 }
+                Change::Again(all) if all.is_empty() => {
+                    writeln!(to, "read its settings again")?;
+                }
+                Change::Again(all) => {
+                    let all = all.join(", ");
+                    writeln!(to, "read its settings again, with a change of {all}")?;
+                }
                 Change::Edited => writeln!(to, "restart, as a generated file was changed by hand")?,
                 Change::Remove => writeln!(to, "stop and remove; its data stays")?,
             }
@@ -81,29 +90,37 @@ fn compare(
 ) -> Result<Plan, String> {
     let mut plan = Vec::new();
     for part in &generated.parts {
-        let file = files::read(&place.generated().join(part.file()))?;
+        let live = place.generated();
+        let file = files::read(&live.join(part.file()))?;
         let mut others_differ = false;
-        for (name, content) in &part.extra {
-            let there = files::read(&place.generated().join(name))?;
+        for (name, content) in part.files().into_iter().skip(1) {
+            let there = files::read(&live.join(name))?;
             others_differ |= there.as_ref() != Some(content);
         }
+        let taken = files::read(&live.join(taken(part.name)))?;
+        // If an `up` was cut off, the files may be new and what runs not.
+        let was_told = part.again.is_none() || taken == part.again;
+        let settings = |file: Option<String>| {
+            let mut all = differences(&file.unwrap_or_default(), &part.config);
+            if all.is_empty() && others_differ && part.name == "gatehouse" {
+                all.push("API documents".into());
+            }
+            all
+        };
         let change = match containers.get(part.name) {
             None => Change::Install,
             Some(there) if there.version != part.version => Change::Version(there.version.clone()),
             Some(there) if there.hash != part.hash => {
-                let old = file.unwrap_or_default();
                 match part.name {
                     // Its file is not one of settings by name.
-                    PROXY if old != part.config => Change::Settings(vec!["what is open".into()]),
-                    _ => {
-                        let mut all = differences(&old, &part.config);
-                        if all.is_empty() && others_differ && part.name == "gatehouse" {
-                            all.push("API documents".into());
-                        }
-                        Change::Settings(all)
+                    PROXY if file.as_ref() != Some(&part.config) => {
+                        Change::Settings(vec!["what is open".into()])
                     }
+                    _ => Change::Settings(settings(file)),
                 }
             }
+            Some(there) if !was_told && there.is_running => Change::Again(settings(file)),
+            Some(_) if !was_told => Change::Settings(settings(file)),
             _ if file.as_ref() != Some(&part.config) || others_differ => Change::Edited,
             Some(there) if !there.is_running => Change::Start,
             Some(_) => continue,
@@ -116,6 +133,11 @@ fn compare(
         }
     }
     Ok(Plan(plan))
+}
+
+/// The file that says which files a component has taken, as it runs on when they change.
+fn taken(name: &str) -> String {
+    format!("{name}.taken")
 }
 
 /// Refuses what would leave the installation that is there behind, with its data.
@@ -227,13 +249,21 @@ pub async fn up(settings: &Settings, me: &Me, patience: Duration) -> Result<(), 
             if later(part) {
                 up.check(&live, part)?;
             }
-            up.start(&live, part)?;
+            match change {
+                Some(Change::Again(_)) => up.tell(&live, part).await?,
+                _ => up.start(&live, part)?,
+            }
         }
         up.ready(part).await?;
+        if let Some(hash) = part.again.as_ref().filter(|_| change.is_some()) {
+            tidy(&live, part)?;
+            files::write(&live.join(taken(part.name)), hash, 0o600, None)?;
+        }
         if part.name == "stationmaster" {
             up.introduce(&live, part, &generated).await?;
         }
         let state = match change {
+            Some(Change::Again(_)) => "ready, without a restart",
             Some(_) => "ready",
             None => "ready, no change",
         };
@@ -245,6 +275,32 @@ pub async fn up(settings: &Settings, me: &Me, patience: Duration) -> Result<(), 
             "warning: Docker does not start with this machine, so nothing would run after a restart; \
              `systemctl enable docker.service` changes that"
         );
+    }
+    Ok(())
+}
+
+/// Removes the files that a component with a folder of its own had and has no more.
+fn tidy(live: &Path, part: &Part) -> Result<(), String> {
+    let Some(own) = own_folder(part.name) else {
+        return Ok(());
+    };
+    let names = |at: &Path| -> Result<Vec<String>, String> {
+        let failed = |problem: std::io::Error| files::at(at, &problem);
+        let all = fs::read_dir(at).map_err(failed)?;
+        let name = |file: fs::DirEntry| file.file_name().to_string_lossy().into_owned();
+        all.map(|file| file.map(name).map_err(failed)).collect()
+    };
+    // Until 0.17.0 they were next to the compose file.
+    delete(&live.join(format!("{}.yaml", part.name)))?;
+    for name in names(live)?.iter().filter(|name| name.starts_with("api-")) {
+        delete(&live.join(name))?;
+    }
+    let wanted = part.files();
+    for name in names(&live.join(own))? {
+        let name = format!("{own}/{name}");
+        if !wanted.iter().any(|(one, _)| *one == name) {
+            delete(&live.join(name))?;
+        }
     }
     Ok(())
 }
@@ -325,12 +381,10 @@ impl Up<'_> {
     }
 
     fn write(&self, to: &Path, part: &Part) -> Result<(), String> {
-        let config = (part.file(), &part.config);
-        let extra = part
-            .extra
-            .iter()
-            .map(|(name, content)| (name.clone(), content));
-        for (name, content) in std::iter::once(config).chain(extra) {
+        if let Some(own) = own_folder(part.name) {
+            folder(&to.join(own), 0o755, None)?;
+        }
+        for (name, content) in part.files() {
             self.place.write_config(&to.join(name), content, self.me)?;
         }
         Ok(())
@@ -354,6 +408,37 @@ impl Up<'_> {
             self.add_owner(live, part)?;
         }
         self.docker.start(&live.join(COMPOSE), part.name)
+    }
+
+    /// Makes a component read its files again, and waits until it did.
+    async fn tell(&self, live: &Path, part: &Part) -> Result<(), String> {
+        let web = &self.station.web;
+        let Some((before, whole)) = web.reloads(part.name, part.port).await? else {
+            return self.start(live, part);
+        };
+        self.docker.hang_up(part.name)?;
+        let start = Instant::now();
+        loop {
+            // It counts from zero if it was started again meanwhile, and then it has read them too.
+            let now = web.reloads(part.name, part.port).await.ok().flatten();
+            match now {
+                Some((all, now)) if all < before || now > whole => return Ok(()),
+                Some((all, _)) if all > before => {
+                    let log = self.docker.log(part.name);
+                    let name = part.name;
+                    return Err(format!(
+                        "{name} did not take all of its new settings. It wrote:\n{log}"
+                    ));
+                }
+                _ if start.elapsed() > self.patience => {
+                    let (name, seconds) = (part.name, self.patience.as_secs());
+                    return Err(format!(
+                        "{name} did not read its settings again within {seconds} s"
+                    ));
+                }
+                _ => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        }
     }
 
     /// stationmaster must not run meanwhile.

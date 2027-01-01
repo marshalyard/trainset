@@ -117,6 +117,9 @@ The exception is roundhouse when it or goodshed does not run yet, as it checks f
 checked just before it starts. Then only the components that differ are restarted, one after the other. If one is not ready after 60 seconds, or
 `TRAINSET_PATIENCE`, `up` stops there and shows what it wrote.
 
+gatehouse is not restarted when only `hosts`, `domain`, `defaults`, `tenants` or a document of an API changes: it reads
+them again while it runs, so that one tenant's change does not cut off the others.
+
 ## Opening it to other machines
 
 At first only this machine can reach the platform. `open` starts a proxy, [Caddy](https://caddyserver.com), that adds
@@ -185,7 +188,7 @@ file on this machine, with a whole path:
             catalog: { host: shop.example, path: /api, spec: /etc/marshalyard/catalog.yaml }
 ```
 
-gatehouse gets a copy, which the next `up` renews when the file has changed. `plan` says so first. The file is not part
+gatehouse gets a copy, which the next `up` renews when the file has changed, without a restart. `plan` says so first. The file is not part
 of a backup, so keep it where you keep `trainset.yaml`.
 
 - **`shop.example` has to lead here** too. It shares port 443 with pointsman, which keeps `open.address` there.

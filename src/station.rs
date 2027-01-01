@@ -89,6 +89,22 @@ impl Web {
         }
     }
 
+    /// How often a component read its files again, and how often it took all of them. `None` if it does
+    /// not say, as old versions.
+    pub async fn reloads(&self, component: &str, port: u16) -> Result<Option<(u64, u64)>, String> {
+        let (_, metrics) = self.get(port, "/metrics").await?;
+        let metric = format!("{component}_reloads_total{{result=\"");
+        let results = metrics.lines().filter_map(|line| {
+            let (result, count) = line.strip_prefix(&metric)?.split_once("\"} ")?;
+            Some((result == "whole", count.parse::<u64>().ok()?))
+        });
+        let sum = |(all, whole), (is_whole, count)| {
+            let more = if is_whole { count } else { 0 };
+            (all + count, whole + more)
+        };
+        Ok(results.fold(None, |sums, one| Some(sum(sums.unwrap_or((0, 0)), one))))
+    }
+
     pub async fn is_ready(&self, component: &str, port: u16) -> Result<(), String> {
         let (status, _) = self.get(port, "/readyz").await?;
         if status != StatusCode::OK {

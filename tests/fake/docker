@@ -3,8 +3,8 @@
 
 Its state is in the folder FAKE_DOCKER: `calls` has every call, `containers.json` what runs. A component is played
 by this file too, or is the real program if TRAINSET_TEST_<NAME> has its path. The files `down` and `offline` there
-make it act as if Docker did not run or there was no network, with `strangers` no component reaches stationmaster, and
-`kill-after` has the number of the call after which the caller is killed.
+make it act as if Docker did not run or there was no network, with `strangers` no component reaches stationmaster, with
+`refuses-reload` gatehouse does not take its new settings, and `kill-after` has the number of the call after which the caller is killed.
 """
 import json, os, signal, subprocess, sys, time
 from pathlib import Path
@@ -59,19 +59,17 @@ def port(compose, name):
     return int(outside)
 
 
-def command(file, name, args):
-    """How to run a component with its file, with the names and paths of this machine."""
+def command(file, name, args, own=None):
+    """How to run a component with its file, with the names and paths of this machine. `own` is where that is written."""
     compose = json.loads(Path(file).read_text())
     service = compose["services"][name]
-    config_mount, data_mount, *copies = service["volumes"]
-    config = (Path(file).parent / config_mount["source"]).read_text()
-    # Other files beside it, such as the documents of APIs, where a real program can read them.
-    for one in copies:
-        source = Path(file).parent / one["source"]
-        assert source.is_file(), source
-        here = HOME / f"{os.getpid()}-{source.name}"
-        here.write_text(source.read_text())
-        config = config.replace(json.dumps(one["target"]), json.dumps(str(here)))
+    config_mount, data_mount = service["volumes"]
+    source = Path(file).parent / config_mount["source"]
+    if source.is_dir():
+        # With other files beside it, such as the documents of APIs, where a real program can read them.
+        config = (source / "config.yaml").read_text().replace(f'"{config_mount["target"]}/', f'"{source}/')
+    else:
+        config = source.read_text()
     data = data_mount["source"].replace("$$", "$")
     assert Path(data).is_dir(), data
     text = config.replace(f'"/var/lib/{name}"', json.dumps(data))
@@ -82,7 +80,7 @@ def command(file, name, args):
         text = text.replace(f'"0.0.0.0:{MANAGE}"', f'"127.0.0.1:{outside}"')
     for other in compose["services"].keys() & USUAL.keys():
         text = text.replace(f"{other}:{USUAL[other]}", f"127.0.0.1:{port(compose, other)}")
-    own = HOME / f"{name}-{os.getpid()}.yaml"
+    own = Path(own or HOME / f"{name}-{os.getpid()}.yaml")
     own.write_text(text)
     args = [str(own) if arg == f"/etc/{name}/config.yaml" else arg for arg in args]
     env = dict(os.environ)
@@ -132,7 +130,7 @@ def up(file, name):
     labels = {k: v.replace("$$", "$") for k, v in compose["services"][name]["labels"].items()}
     labels |= {"com.docker.compose.project": compose["name"], "com.docker.compose.service": name}
     labels["com.docker.compose.oneoff"] = "False"
-    all[key] = {"state": "running", "pid": child.pid, "labels": labels, "file": file}
+    all[key] = {"state": "running", "pid": child.pid, "labels": labels, "file": file, "own": program[-1]}
     save(all)
     networks = set(load(HOME / "networks.json", [])) | {compose["name"]}
     (HOME / "networks.json").write_text(json.dumps(sorted(networks)))
@@ -196,6 +194,13 @@ def docker(args):
             one = containers()[key]
             if one["state"] != "running":
                 up(one["file"], one["labels"]["com.docker.compose.service"])
+        case ["kill", "--signal", "HUP", key]:
+            one = containers()[key]
+            if one["state"] != "running":
+                fail("the container is not running")
+            # It sees the folder as it is now.
+            command(one["file"], one["labels"]["com.docker.compose.service"], [], one["own"])
+            os.kill(one["pid"], signal.SIGHUP)
         case ["stop", key]:
             all = containers()
             end(all[key])
@@ -229,7 +234,7 @@ def play(name, args):
         case ["operator", "add", path, who, key]:
             change(database(json.loads(Path(path).read_text())), f"account/{who}", {"key": key})
         case ["run", path]:
-            serve(name, check(name, path))
+            serve(name, check(name, path), path)
 
 
 def check(name, path):
@@ -272,7 +277,7 @@ def public_key(path):
     return path.read_bytes()[-32:].hex()
 
 
-def serve(name, config):
+def serve(name, config, path):
     import base64
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -287,6 +292,15 @@ def serve(name, config):
         right = config["stationmaster"]["public_key"] == public_key(data.parent / "stationmaster/stationmaster.key")
         return right and known.get("key") == public_key(data / "identity.key")
 
+    reloads = {"whole": 0, "partly": 0, "refused": 0}
+
+    def reload(*_):
+        check(name, path)
+        reloads["refused" if (HOME / "refuses-reload").exists() else "whole"] += 1
+
+    if name == "gatehouse":
+        signal.signal(signal.SIGHUP, reload)
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -300,7 +314,10 @@ def serve(name, config):
             if self.path == "/readyz":
                 return self.answer(503 if "never_ready" in config.get("tracing", {}) else 200)
             if self.path == "/metrics":
-                return self.answer(200, f"{name}_stationmaster_connected {int(is_connected())}\n")
+                text = f"{name}_stationmaster_connected {int(is_connected())}\n"
+                if name == "gatehouse":
+                    text += "".join(f'gatehouse_reloads_total{{result="{k}"}} {v}\n' for k, v in reloads.items())
+                return self.answer(200, text)
             self.api()
 
         def do_PUT(self):

@@ -190,6 +190,24 @@ answer=$(curl -s --cacert $yard/ca.crt -H 'content-type: application/json' \
 echo "$answer" | grep -q '"total":10' || fail "the function did not answer through the API: $answer"
 [ "$(reach -H 'content-type: application/json' -d '{}' 'https://shop.internal/api/total?n=x')" = 400 ] \
   || fail "a parameter that does not fit was let through"
+# A change of the document is taken while gatehouse runs, and a bad one is refused before it gets there.
+began() { sudo docker inspect --format '{{.State.StartedAt}}' "$(sudo docker ps --quiet --filter label=com.docker.compose.service=gatehouse)"; }
+before=$(began)
+sed -i 's|/total:|/sum:|; s|application/json: {}|application/json: { schema: { type: object, required: [items] } }|' "$work/api.yaml"
+sudo trainset up
+[ "$(began)" = "$before" ] || fail "gatehouse was restarted for a change of a document"
+[ "$(reach -H 'content-type: application/json' -d '{}' https://shop.internal/api/total)" = 404 ] \
+  || fail "the old path of the API is still served"
+[ "$(reach -H 'content-type: application/json' -d '{}' https://shop.internal/api/sum)" = 400 ] \
+  || fail "a body that does not fit was let through"
+[ "$(reach -H 'content-type: application/json' -d '{"items":[{"price":5,"quantity":2}]}' https://shop.internal/api/sum)" = 200 ] \
+  || fail "the function did not answer at its new path"
+cp "$work/api.yaml" "$work/good.yaml"
+echo 'webhooks: {}' >>"$work/api.yaml"
+if sudo trainset up; then fail "a document that gatehouse refuses was taken"; fi
+[ "$(reach -H 'content-type: application/json' -d '{"items":[{"price":5,"quantity":2}]}' https://shop.internal/api/sum)" = 200 ] \
+  || fail "a refused document changed what is served"
+mv "$work/good.yaml" "$work/api.yaml"
 [ "$(reach https://shop.internal/mine)" = 401 ] || fail "a private route let a stranger in"
 [ "$(reach https://shop.internal/metrics)" = 404 ] || fail "gatehouse's metrics can be reached"
 if curl -s --cacert $yard/ca.crt --resolve "nobody.internal:443:$address" https://nobody.internal/; then

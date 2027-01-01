@@ -42,9 +42,15 @@ pub struct Part {
     pub extra: Vec<(String, String)>,
     /// Its section of the compose file.
     service: Value,
-    /// Of all of the above, and of what its `env_file` holds.
+    /// Of all of the above, and of what its `env_file` holds. Without what it can read again.
     pub hash: String,
+    /// Of its files, if it can read them again while it runs.
+    pub again: Option<String>,
 }
+
+/// What gatehouse takes from its config without a restart. All of it is the tenants', who are not to
+/// notice each other's changes.
+const READ_AGAIN: [&str; 4] = ["defaults", "domain", "hosts", "tenants"];
 
 #[derive(Debug)]
 pub struct Generated {
@@ -182,6 +188,10 @@ pub fn generate(settings: &Settings, keys: &Keys, user: Owner) -> Result<Generat
                 Err(wrong) => problems.extend(wrong),
             }
         }
+        let mut fixed = config.clone();
+        if name == "gatehouse" {
+            fixed.retain(|key, _| !READ_AGAIN.contains(&key.as_str()));
+        }
         let config = pretty(&Value::Object(config));
         let mut service = service(component, &image, settings, user);
         if let Some(open) = behind.filter(|_| name == "gatehouse") {
@@ -190,21 +200,12 @@ pub fn generate(settings: &Settings, keys: &Keys, user: Owner) -> Result<Generat
                 front(open): { "ipv4_address": open.subnet.gatehouse(), "aliases": [proxy::GATEHOUSE] },
             });
         }
-        if let Some(volumes) = service["volumes"].as_array_mut() {
-            for (file, _) in &extra {
-                volumes.push(json!({
-                    "type": "bind",
-                    "source": format!("./{file}"),
-                    "target": format!("/etc/{name}/{file}"),
-                    "read_only": true,
-                    "bind": { "create_host_path": false },
-                }));
-            }
-        }
-        let mut all = format!("{version}\n{service}\n{config}");
-        for (_, content) in &extra {
-            all += content;
-        }
+        let mut all = format!("{version}\n{service}\n{}", pretty(&Value::Object(fixed)));
+        let again = (name == "gatehouse").then(|| {
+            let files = extra.iter().flat_map(|(name, content)| [name, content]);
+            let files: Vec<&String> = files.chain([&config]).collect();
+            sha256(json!(files).to_string())
+        });
         if let Some(path) = &component.env_file {
             match secrets(path) {
                 Ok(secrets) => all += &secrets,
@@ -221,6 +222,7 @@ pub fn generate(settings: &Settings, keys: &Keys, user: Owner) -> Result<Generat
             extra,
             service,
             hash: sha256(&all),
+            again,
         });
     }
     // Last, so that what it passes requests to runs when it starts.
@@ -275,8 +277,20 @@ impl Part {
     pub fn file(&self) -> String {
         match self.name {
             PROXY => proxy::CADDYFILE.into(),
-            name => format!("{name}.yaml"),
+            name => file(name),
         }
+    }
+
+    /// Its files, by name from where the compose file is.
+    pub fn files(&self) -> Vec<(String, &String)> {
+        let folder = own_folder(self.name);
+        let folder = folder.map_or(String::new(), |folder| format!("{folder}/"));
+        let extra = self.extra.iter();
+        let extra = extra.map(|(name, content)| (format!("{folder}{name}"), content));
+        [(self.file(), &self.config)]
+            .into_iter()
+            .chain(extra)
+            .collect()
     }
 
     /// Makes it say whether it accepts its file, which `at` names in its container.
@@ -340,6 +354,7 @@ fn opening(
         extra,
         service,
         hash: sha256(&all),
+        again: None,
     })
 }
 
@@ -403,6 +418,19 @@ fn proxy_service(
         });
     }
     service
+}
+
+/// A container keeps seeing the old file where a single one is mounted and then replaced. So what is
+/// read again while it runs is in a folder.
+pub fn own_folder(name: &str) -> Option<&str> {
+    (name == "gatehouse").then_some(name)
+}
+
+fn file(name: &str) -> String {
+    match own_folder(name) {
+        Some(folder) => format!("{folder}/config.yaml"),
+        None => format!("{name}.yaml"),
+    }
 }
 
 fn inside(name: &str) -> String {
@@ -483,6 +511,11 @@ fn service(component: &Component, image: &str, settings: &Settings, user: Owner)
     if let Some(port) = component.manage_port {
         published.push(format!("127.0.0.1:{port}:{MANAGE_PORT}"));
     }
+    // Next to the compose file.
+    let (source, target) = match own_folder(name) {
+        Some(folder) => (format!("./{folder}"), format!("/etc/{name}")),
+        None => (format!("./{}", file(name)), inside(name)),
+    };
     let mut service = json!({
         "image": image,
         "user": format!("{}:{}", user.0, user.1),
@@ -498,9 +531,8 @@ fn service(component: &Component, image: &str, settings: &Settings, user: Owner)
         "volumes": [
             {
                 "type": "bind",
-                // Next to the compose file.
-                "source": format!("./{name}.yaml"),
-                "target": inside(name),
+                "source": source,
+                "target": target,
                 "read_only": true,
                 "bind": { "create_host_path": false },
             },

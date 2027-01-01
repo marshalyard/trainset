@@ -197,7 +197,7 @@ fn gatehouse_behind_the_proxy_gets_a_network_that_goes_with_it() {
     machine.write(&open, &[]);
     let said = machine.up();
     assert!(said.contains("https://<a name in `hosts`>:"), "{said}");
-    let config = machine.generated("gatehouse.yaml");
+    let config = machine.generated("gatehouse/config.yaml");
     assert_eq!(config["server"]["behind"][0], "172.30.213.2/32");
     assert!(machine.run("plan").text.starts_with("Everything is as"));
 
@@ -224,5 +224,5 @@ fn gatehouse_behind_the_proxy_gets_a_network_that_goes_with_it() {
         "{plan}"
     );
     machine.up();
-    assert!(machine.generated("gatehouse.yaml")["server"]["behind"].is_null());
+    assert!(machine.generated("gatehouse/config.yaml")["server"]["behind"].is_null());
 }
