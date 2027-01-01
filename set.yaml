@@ -18,6 +18,9 @@ roundhouse:
 pointsman:
   version: 0.12.1
   digest: sha256:555b394245fa1dea1452d5e95f634f89513311c5a790c343d3f7b20407c69938
+gatehouse:
+  version: 0.3.1
+  digest: sha256:a6f8abce75ace841726005ff5318d3975271be8b09277e2da11c89e3e9f98833
 # Not one of ours: Caddy, which `open` puts in front.
 proxy:
   version: 2.11.9-alpine

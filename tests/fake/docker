@@ -10,7 +10,9 @@ import json, os, signal, subprocess, sys, time
 from pathlib import Path
 
 HOME = Path(os.environ["FAKE_DOCKER"])
-USUAL = {"stationmaster": 8060, "goodshed": 8070, "logbook": 8030, "signalbox": 8050, "roundhouse": 8090, "pointsman": 8080}
+USUAL = {"stationmaster": 8060, "goodshed": 8070, "logbook": 8030, "signalbox": 8050, "roundhouse": 8090, "pointsman": 8080, "gatehouse": 8040}
+# gatehouse answers what trainset asks on a port of its own.
+MANAGE = 8041
 
 
 def fail(text):
@@ -67,6 +69,10 @@ def command(file, name, args):
     assert Path(data).is_dir(), data
     text = config.replace(f'"/var/lib/{name}"', json.dumps(data))
     text = text.replace(f'"0.0.0.0:{USUAL[name]}"', f'"127.0.0.1:{port(compose, name)}"')
+    if name == "gatehouse":
+        host, outside, inside = service["ports"][1].split(":")
+        assert host == "127.0.0.1" and int(inside) == MANAGE, service["ports"]
+        text = text.replace(f'"0.0.0.0:{MANAGE}"', f'"127.0.0.1:{outside}"')
     for other in compose["services"].keys() & USUAL.keys():
         text = text.replace(f"{other}:{USUAL[other]}", f"127.0.0.1:{port(compose, other)}")
     own = HOME / f"{name}-{os.getpid()}.yaml"
@@ -139,6 +145,15 @@ def ps(args):
         print(line)
 
 
+def taken(file, name):
+    """A container of its own asks for the fixed address of its service, which the running one may hold."""
+    compose = json.loads(Path(file).read_text())
+    networks = compose["services"][name].get("networks", {})
+    if containers().get(f"{compose['name']}-{name}", {}).get("state") != "running":
+        return False
+    return any("ipv4_address" in one for one in networks.values())
+
+
 def docker(args):
     if (HOME / "down").exists():
         fail("Cannot connect to the Docker daemon")
@@ -156,9 +171,13 @@ def docker(args):
             (HOME / "images.json").write_text(json.dumps(load(HOME / "images.json", []) + [image]))
         case ["compose", "--file", file, "run", "--rm", "--no-deps", "--no-TTY", "proxy", "caddy", "validate", *_]:
             proxy(file)
+            if taken(file, "proxy"):
+                fail("Error response from daemon: Address already in use")
             if (HOME / "refused-caddyfile").exists():
                 fail("Error: adapting config")
         case ["compose", "--file", file, "run", "--rm", "--no-deps", "--no-TTY", name, *rest]:
+            if taken(file, name):
+                fail("Error response from daemon: Address already in use")
             program, env, compose = command(file, name, rest)
             running = containers().get(f"{compose['name']}-{name}", {}).get("state") == "running"
             if rest[0] == "operator" and running:
@@ -298,7 +317,7 @@ def serve(name, config):
         def log_message(self, *_):
             pass
 
-    host, number = config["server"]["listen"].split(":")
+    host, number = config["server"]["manage" if name == "gatehouse" else "listen"].split(":")
     print(f"{name} plays", file=sys.stderr, flush=True)
     ThreadingHTTPServer((host, int(number)), Handler).serve_forever()
 

@@ -8,11 +8,12 @@
 # open:                         # without this, only this machine can reach the platform
 #   address: yard.example       # the name that other machines call this one
 #   tls: own                    # or acme, or { cert: /path, key: /path }
-#   components: [goodshed, pointsman]  # stationmaster can be opened too
+#   components: [goodshed, pointsman]  # stationmaster and gatehouse can be opened too
 #   ports: { goodshed: 8443, pointsman: 443 }  # stationmaster: 8444
+#   subnet: 172.30.213.0/29     # of the network between the proxy and gatehouse
 #   status_port: 8020           # on this machine alone, where trainset asks the proxy whether it runs
 
-# components:                   # stationmaster, goodshed, logbook, signalbox, roundhouse and pointsman
+# components:                   # stationmaster, goodshed, logbook, signalbox, roundhouse, pointsman and gatehouse
 #   goodshed:
 #     enabled: true             # false leaves it out; its data stays
 #     port: 8070                # on this machine, which alone can reach it
@@ -33,3 +34,13 @@
 #       destinations:
 #         resize: { url: "http://roundhouse:8090/functions/resize", sign_for: roundhouse }
 #       routes: [{ match: { type: "image.*" }, to: [resize] }]
+
+# A function with a public address, from the API gateway. Open it with `open.components: [gatehouse]`.
+#   gatehouse:
+#     manage_port: 8041
+#     config:
+#       hosts: { shop.example: { tenant: default } }
+#       tenants:
+#         default:
+#           routes:
+#             orders: { host: shop.example, path: "/orders/*", to: order-total, access: public }

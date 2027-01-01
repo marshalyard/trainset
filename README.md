@@ -22,8 +22,8 @@ and do the same by hand. Then [run a first function](https://marshalyard.github.
 
 `up` makes the keys, connects [stationmaster](https://github.com/marshalyard/stationmaster),
 [goodshed](https://github.com/marshalyard/goodshed), [logbook](https://github.com/marshalyard/logbook), [signalbox](https://github.com/marshalyard/signalbox),
-[roundhouse](https://github.com/marshalyard/roundhouse) and [pointsman](https://github.com/marshalyard/pointsman)
-with each other, and waits until each is ready.
+[roundhouse](https://github.com/marshalyard/roundhouse), [pointsman](https://github.com/marshalyard/pointsman)
+and [gatehouse](https://github.com/marshalyard/gatehouse) with each other, and waits until each is ready.
 
 | Command | |
 |---|---|
@@ -134,6 +134,7 @@ Then `sudo trainset up`. It says where each one is reached, and what other machi
 | pointsman | 443 | `/events` and `/tenants/<tenant>/events` |
 | goodshed | 8443 | the registry, `/v2/` |
 | stationmaster, if named in `components` | 8444 | its API, `/v1/` |
+| gatehouse, if named in `components` | 443 | every name in its `hosts`; its [routes](https://github.com/marshalyard/gatehouse#readme) decide |
 
 Everything else, such as `/metrics`, stays on this machine, and so do all other ports. What a caller may do,
 stationmaster decides as before.
@@ -153,6 +154,33 @@ stationmaster decides as before.
   An image that is pushed as `yard.example:8443/default/resize` is `goodshed:8070/default/resize` where you declare a
   function.
 - **A laptop** stops being reachable when it sleeps. `status` warns if closing its lid does that.
+
+### A public address for a function
+
+[gatehouse](https://github.com/marshalyard/gatehouse) is the API gateway. Its routes are written into `trainset.yaml`:
+
+```yaml
+open:
+  address: yard.example
+  components: [goodshed, pointsman, gatehouse]
+components:
+  gatehouse:
+    config:
+      hosts: { shop.example: { tenant: default } }
+      tenants:
+        default:
+          routes:
+            orders: { host: shop.example, path: "/orders/*", to: order-total, access: public }
+```
+
+Then `https://shop.example/orders/42` runs the function `order-total`.
+
+- **`shop.example` has to lead here** too. It shares port 443 with pointsman, which keeps `open.address` there.
+- **Certificates** for such names are made when a name is first used, and only for names that gatehouse serves. With
+  `cert` and `key`, yours has to cover them.
+- **gatehouse sees who calls.** The proxy reaches it over a network of their own and is the one that it believes about
+  that. `open.subnet` moves that network if `172.30.213.0/29` is taken.
+- **`access: public` is for anyone who reaches the port.** `stationmaster` asks for a token and a policy.
 
 ## Where everything is
 
@@ -222,7 +250,7 @@ components one after the other, stationmaster first. If there is nothing to chan
 
 - **The newest 5 are kept,** or as many as `backup: { keep: … }` says. Files that trainset did not name stay.
 - **A backup holds private keys** and is not encrypted. Only root can read it. It is on the same disk, so copy it elsewhere.
-- **In it** are `trainset.yaml` and what stationmaster, goodshed, signalbox and pointsman store, with all components' keys, and the proxy's
+- **In it** are `trainset.yaml` and what stationmaster, goodshed, signalbox, pointsman and gatehouse store, with all components' keys, and the proxy's
   certificates, so that other machines need not trust new ones. logbook's lines are
   left out, unless `backup: { logs: true }`.
   Your own key and each `env_file` are not. roundhouse fetches and compiles its functions again.

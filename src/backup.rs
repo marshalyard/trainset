@@ -43,7 +43,8 @@ pub async fn backup(
     let web = Web::new()?;
     for component in &settings.components {
         if stopped.iter().any(|name| name == component.name) {
-            web.ready(component.name, component.port, patience).await?;
+            let port = component.manage_port.unwrap_or(component.port);
+            web.ready(component.name, port, patience).await?;
         }
     }
     Ok(done)

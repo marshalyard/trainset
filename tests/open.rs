@@ -183,3 +183,46 @@ fn only_a_certificate_is_ever_offered_to_others() {
         );
     }
 }
+
+#[test]
+fn gatehouse_behind_the_proxy_gets_a_network_that_goes_with_it() {
+    let machine = Machine::new();
+    let open = format!(
+        "folder: '{}'\n{OPEN}  status_port: {}\n  components: [pointsman, gatehouse]\n  \
+         ports: {{ pointsman: {2}, gatehouse: {2} }}\n",
+        machine.path("yard").display(),
+        machine.free(0),
+        machine.free(1),
+    );
+    machine.write(&open, &[]);
+    let said = machine.up();
+    assert!(said.contains("https://<a name in `hosts`>:"), "{said}");
+    let config = machine.generated("gatehouse.yaml");
+    assert_eq!(config["server"]["behind"][0], "172.30.213.2/32");
+    assert!(machine.run("plan").text.starts_with("Everything is as"));
+
+    // A later change of either is checked in a container of its own, while they run.
+    let more =
+        format!("{open}  address: other.example\n").replacen("  address: yard.example\n", "", 1);
+    machine.write(
+        &more,
+        &[(
+            "gatehouse",
+            "config: { server: { max_request_size: 2MiB } }",
+        )],
+    );
+    assert_eq!(
+        machine.restarted(|| drop(machine.up())),
+        ["gatehouse", "proxy"]
+    );
+
+    // Closing it takes the proxy away, and what it was told to believe.
+    machine.set(&[]);
+    let plan = machine.run("plan").text;
+    assert!(
+        plan.contains("gatehouse      restart with a change of server.behind"),
+        "{plan}"
+    );
+    machine.up();
+    assert!(machine.generated("gatehouse.yaml")["server"]["behind"].is_null());
+}

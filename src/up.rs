@@ -266,7 +266,15 @@ fn ports(
             PROXY => "open.status_port".into(),
             name => format!("components.{name}.port"),
         };
+        let field = match part.also {
+            Some(_) => format!("components.{name}.manage_port"),
+            None => field,
+        };
         free(Ipv4Addr::LOCALHOST, port, &field)?;
+        if let Some(also) = part.also {
+            let field = format!("components.{name}.port");
+            free(Ipv4Addr::LOCALHOST, also, &field)?;
+        }
         if let Some(open) = settings.open.as_ref().filter(|_| name == PROXY) {
             for one in &open.components {
                 let field = format!("open.ports.{}", one.name);
@@ -302,7 +310,7 @@ impl Up<'_> {
             self.write(to, part)?;
         }
         self.place
-            .write_config(&to.join(COMPOSE), &generated.compose, self.me)
+            .write_config(&to.join(COMPOSE), &generated.to_check, self.me)
     }
 
     fn write(&self, to: &Path, part: &Part) -> Result<(), String> {

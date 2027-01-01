@@ -257,10 +257,12 @@ fn containers_are_shut_in() {
     for (name, port) in COMPONENTS {
         let service = &compose["services"][name];
         let outside = if name == "goodshed" { 9000 } else { port };
-        assert_eq!(
-            service["ports"],
-            json!([format!("127.0.0.1:{outside}:{port}")])
-        );
+        let mut ports = vec![format!("127.0.0.1:{outside}:{port}")];
+        // gatehouse keeps health and metrics apart from what clients reach.
+        if name == "gatehouse" {
+            ports.push("127.0.0.1:8041:8041".into());
+        }
+        assert_eq!(service["ports"], json!(ports));
         assert_eq!(service["user"], "65532:65532");
         assert_eq!(service["read_only"], true);
         assert_eq!(service["cap_drop"], json!(["ALL"]));
@@ -590,4 +592,149 @@ fn certificates_from_elsewhere_are_given_to_the_proxy() {
 
     std::fs::write(&cert, "a renewed certificate").unwrap();
     assert_ne!(part(&made(&text), "proxy").hash, proxy.hash);
+}
+
+#[test]
+fn gatehouse_is_part_of_it_and_answers_trainset_on_its_own_port() {
+    let made = made("");
+    let gatehouse = config(&made, "gatehouse");
+    assert_eq!(gatehouse["server"]["listen"], "0.0.0.0:8040");
+    assert_eq!(gatehouse["server"]["manage"], "0.0.0.0:8041");
+    assert_eq!(gatehouse["roundhouse"]["url"], "http://roundhouse:8090");
+    assert_eq!(gatehouse["logbook"]["url"], "http://logbook:8030");
+    assert_eq!(gatehouse["stationmaster"]["public_key"], "ab12");
+    // Not open, so nobody is believed about where a request came from.
+    assert!(gatehouse["server"].get("behind").is_none());
+    let compose: Value = serde_json::from_str(&made.compose).unwrap();
+    assert_eq!(
+        compose["services"]["gatehouse"]["ports"],
+        json!(["127.0.0.1:8040:8040", "127.0.0.1:8041:8041"])
+    );
+    assert!(compose.get("networks").is_none());
+    // What it passes to a function and back has to fit there.
+    let roundhouse = config(&made, "roundhouse");
+    assert_eq!(roundhouse["server"]["max_request_size"], "1MiB");
+    assert_eq!(roundhouse["server"]["max_response_size"], "10MiB");
+
+    let without = self::made("components: { gatehouse: { enabled: false } }");
+    assert!(config(&without, "roundhouse")["server"]
+        .get("max_request_size")
+        .is_none());
+}
+
+#[test]
+fn what_connects_gatehouse_cannot_be_set() {
+    for (text, field) in [
+        (
+            "config: { server: { manage: '0.0.0.0:1' } }",
+            "config.server.manage",
+        ),
+        (
+            "config: { server: { listen: '0.0.0.0:1' } }",
+            "config.server.listen",
+        ),
+        (
+            "config: { roundhouse: { url: 'http://elsewhere' } }",
+            "config.roundhouse.url",
+        ),
+        (
+            "config: { logbook: { url: 'http://elsewhere' } }",
+            "config.logbook",
+        ),
+        ("manage_port: 0", "manage_port"),
+        ("manage_port: 8040", "8040 already"),
+    ] {
+        refused(
+            &format!("components: {{ gatehouse: {{ {text} }} }}"),
+            &[field],
+        );
+    }
+    refused(
+        "components: { goodshed: { manage_port: 9000 } }",
+        &["goodshed.manage_port"],
+    );
+    // Its routes are its owner's to write.
+    let routes =
+        "components: { gatehouse: { config: { hosts: { shop.example: { tenant: default } } } } }";
+    assert_eq!(
+        config(&made(routes), "gatehouse")["hosts"]["shop.example"]["tenant"],
+        "default"
+    );
+}
+
+#[test]
+fn gatehouse_is_opened_only_by_name_and_believes_the_proxy_alone() {
+    let text = "open: { address: yard.example }";
+    assert!(!part(&made(text), "proxy").config.contains("gatehouse"));
+
+    let text = "open: { address: yard.example, components: [goodshed, pointsman, gatehouse] }";
+    let made = made(text);
+    let compose: Value = serde_json::from_str(&made.compose).unwrap();
+    let services = &compose["services"];
+    // It shares port 443 with pointsman, which keeps the installation's own name there.
+    assert_eq!(
+        services["proxy"]["ports"],
+        json!(["127.0.0.1:8020:8020", "8443:8443", "443:443"])
+    );
+    let subnet = &compose["networks"]["front-172-30-213-0-29"]["ipam"]["config"][0]["subnet"];
+    assert_eq!(subnet, "172.30.213.0/29");
+    assert_eq!(
+        services["proxy"]["networks"]["front-172-30-213-0-29"]["ipv4_address"],
+        "172.30.213.2"
+    );
+    assert_eq!(
+        services["gatehouse"]["networks"]["front-172-30-213-0-29"]["ipv4_address"],
+        "172.30.213.3"
+    );
+    assert!(services["gatehouse"]["networks"].get("default").is_some());
+    assert!(services["proxy"]["networks"].get("default").is_some());
+    assert!(services["pointsman"].get("networks").is_none());
+    assert_eq!(
+        config(&made, "gatehouse")["server"]["behind"],
+        json!(["172.30.213.2/32"])
+    );
+
+    let caddy = &part(&made, "proxy").config;
+    for said in [
+        "ask http://gatehouse-front:8041/hosts",
+        "https://:443 {",
+        "on_demand",
+        "reverse_proxy gatehouse-front:8040",
+        "yard.example:443 {",
+    ] {
+        assert!(caddy.contains(said), "{said} is not in:\n{caddy}");
+    }
+
+    let text = "open: { address: yard.example, components: [gatehouse], subnet: 10.9.8.0/24 }";
+    let other = self::made(text);
+    assert_eq!(
+        config(&other, "gatehouse")["server"]["behind"],
+        json!(["10.9.8.2/32"])
+    );
+    // Docker does not change a network that is there, so another range is another network.
+    let compose: Value = serde_json::from_str(&other.compose).unwrap();
+    assert!(compose["networks"].get("front-10-9-8-0-24").is_some());
+    assert!(compose["networks"].get("front-172-30-213-0-29").is_none());
+}
+
+#[test]
+fn a_subnet_or_port_that_cannot_be_used_for_gatehouse_is_refused() {
+    let open = "address: yard.example, components: [goodshed, gatehouse]";
+    for subnet in [
+        "8.8.8.0/24",
+        "10.0.0.0/30",
+        "10.0.0.5/29",
+        "ten",
+        "10.0.0.0",
+    ] {
+        refused(
+            &format!("open: {{ {open}, subnet: '{subnet}' }}"),
+            &["open.subnet"],
+        );
+    }
+    // Only pointsman can share its port, by having a name of its own.
+    refused(
+        &format!("open: {{ {open}, ports: {{ gatehouse: 8443 }} }}"),
+        &["8443 already"],
+    );
 }

@@ -26,7 +26,8 @@ pub async fn status(settings: &Settings, me: &Me) -> Result<bool, String> {
     let (place, web) = (Place::new(settings), Web::new()?);
     let mut is_well = true;
     let proxy = settings.open.as_ref().map(|open| (PROXY, open.status_port));
-    let all = settings.components.iter().map(|one| (one.name, one.port));
+    let all = settings.components.iter();
+    let all = all.map(|one| (one.name, one.manage_port.unwrap_or(one.port)));
     for (name, port) in all.chain(proxy) {
         let there = containers.get(name);
         let state = match there {

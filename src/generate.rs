@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use telegraph::config::parse;
 
-use crate::config::{Component, Open, Settings, Tls, COMPONENTS, PROXY};
+use crate::config::{Component, Open, Settings, Tls, COMPONENTS, MANAGE_PORT, PROXY};
 use crate::files::{self, sha256, Owner};
 use crate::proxy;
 
@@ -33,6 +33,8 @@ pub struct Part {
     pub version: String,
     pub image: String,
     pub port: u16,
+    /// gatehouse's port for its clients, while `port` is the one that trainset asks.
+    pub also: Option<u16>,
     /// Its own config file. JSON is YAML too; the proxy has a Caddyfile.
     pub config: String,
     /// Other files that it reads, by name. They are written next to the config file.
@@ -47,6 +49,9 @@ pub struct Part {
 pub struct Generated {
     pub parts: Vec<Part>,
     pub compose: String,
+    /// For checking settings, in containers of their own: one with a fixed address could not start
+    /// while the running one holds it.
+    pub to_check: String,
     pub warnings: Vec<String>,
 }
 
@@ -54,6 +59,12 @@ pub struct Generated {
 pub const HASH: &str = "marshalyard.hash";
 pub const VERSION: &str = "marshalyard.version";
 pub const FOLDER: &str = "marshalyard.folder";
+
+/// The network between the proxy and gatehouse. Docker does not change one that is there, so its range
+/// is in the name.
+fn front(open: &Open) -> String {
+    format!("front-{}", open.subnet.to_string().replace(['.', '/'], "-"))
+}
 
 /// The name that Docker knows the installation by.
 pub fn project(name: &str) -> String {
@@ -93,7 +104,13 @@ pub const FROM_SIGNALBOX: [FromSignalbox; 2] = [
 
 /// The components that are told to send their own lines to logbook, and roundhouse those of
 /// functions too.
-pub const SENDS_LINES: [&str; 4] = ["stationmaster", "goodshed", "roundhouse", "pointsman"];
+pub const SENDS_LINES: [&str; 5] = [
+    "stationmaster",
+    "goodshed",
+    "roundhouse",
+    "pointsman",
+    "gatehouse",
+];
 
 /// `user` is who the containers run as.
 pub fn generate(settings: &Settings, keys: &Keys, user: Owner) -> Result<Generated, String> {
@@ -102,6 +119,9 @@ pub fn generate(settings: &Settings, keys: &Keys, user: Owner) -> Result<Generat
     let has_goodshed = has("goodshed");
     let has_logbook = has("logbook");
     let has_signalbox = has("signalbox");
+    let has_gatehouse = has("gatehouse");
+    let open = settings.open.as_ref();
+    let behind = open.filter(|open| open.has("gatehouse"));
     let (mut parts, mut warnings, mut problems) = (Vec::new(), Vec::new(), Vec::new());
     for component in &settings.components {
         let name = component.name;
@@ -131,6 +151,22 @@ pub fn generate(settings: &Settings, keys: &Keys, user: Owner) -> Result<Generat
             warnings.push(one.kept.into());
         }
         let mut config = defaults(name, keys, has_goodshed, is_told);
+        // What gatehouse passes to a function and back has to fit there.
+        if name == "roundhouse" && has_gatehouse {
+            let sizes = json!({ "max_request_size": "1MiB", "max_response_size": "10MiB" });
+            let server = config.get_mut("server").and_then(Value::as_object_mut);
+            if let (Some(server), Value::Object(sizes)) = (server, sizes) {
+                server.extend(sizes);
+            }
+        }
+        if let Some(open) = behind.filter(|_| name == "gatehouse") {
+            // The proxy says who called, and nothing else is believed about that.
+            let server = config.get_mut("server").and_then(Value::as_object_mut);
+            if let Some(server) = server {
+                let proxy = format!("{}/32", open.subnet.proxy());
+                server.insert("behind".into(), json!([proxy]));
+            }
+        }
         if name == "signalbox" && has_logbook {
             config.insert("logbook".into(), json!("http://logbook:8030"));
         }
@@ -139,7 +175,13 @@ pub fn generate(settings: &Settings, keys: &Keys, user: Owner) -> Result<Generat
         }
         merge(&mut config, &component.config);
         let config = pretty(&Value::Object(config));
-        let service = service(component, &image, settings, user);
+        let mut service = service(component, &image, settings, user);
+        if let Some(open) = behind.filter(|_| name == "gatehouse") {
+            service["networks"] = json!({
+                "default": {},
+                front(open): { "ipv4_address": open.subnet.gatehouse(), "aliases": [proxy::GATEHOUSE] },
+            });
+        }
         let mut all = format!("{version}\n{service}\n{config}");
         if let Some(path) = &component.env_file {
             match secrets(path) {
@@ -151,7 +193,8 @@ pub fn generate(settings: &Settings, keys: &Keys, user: Owner) -> Result<Generat
             name,
             version,
             image,
-            port: component.port,
+            port: component.manage_port.unwrap_or(component.port),
+            also: component.manage_port.map(|_| component.port),
             config,
             extra: Vec::new(),
             service,
@@ -169,9 +212,27 @@ pub fn generate(settings: &Settings, keys: &Keys, user: Owner) -> Result<Generat
         return Err(problems.join("\n"));
     }
     let services: Map<String, Value> = parts.iter().map(|part| part.labelled(settings)).collect();
-    let compose = json!({ "name": project(&settings.name), "services": services });
+    let mut compose = json!({ "name": project(&settings.name), "services": services });
+    if let Some(open) = behind {
+        let subnet = open.subnet.to_string();
+        compose["networks"] = json!({
+            "default": {},
+            front(open): { "ipam": { "config": [{ "subnet": subnet }] } },
+        });
+    }
+    let mut to_check = compose.clone();
+    if let Some(all) = to_check.as_object_mut() {
+        all.remove("networks");
+    }
+    let services = to_check["services"].as_object_mut().into_iter().flatten();
+    for (_, service) in services {
+        if let Some(service) = service.as_object_mut() {
+            service.remove("networks");
+        }
+    }
     Ok(Generated {
         parts,
+        to_check: pretty(&to_check),
         compose: pretty(&compose),
         warnings,
     })
@@ -252,6 +313,7 @@ fn opening(
         version,
         image,
         port: status,
+        also: None,
         config,
         extra,
         service,
@@ -269,11 +331,13 @@ fn proxy_service(
     let status = open.status_port;
     let mut ports = vec![format!("127.0.0.1:{status}:{status}")];
     // These are for everyone, which is what `open` asks for.
-    ports.extend(
-        open.components
-            .iter()
-            .map(|one| format!("{0}:{0}", one.port)),
-    );
+    for one in &open.components {
+        let port = format!("{0}:{0}", one.port);
+        // pointsman and gatehouse can share one.
+        if !ports.contains(&port) {
+            ports.push(port);
+        }
+    }
     let data = settings.folder.join("data").join(PROXY);
     let file = |name: &str| {
         json!({
@@ -295,7 +359,7 @@ fn proxy_service(
     };
     let mut volumes = vec![file(proxy::CADDYFILE), folder("data"), folder("config")];
     volumes.extend(extra.iter().map(|(name, _)| file(name)));
-    json!({
+    let mut service = json!({
         "image": image,
         "user": format!("{}:{}", user.0, user.1),
         "restart": "unless-stopped",
@@ -309,7 +373,14 @@ fn proxy_service(
         "ports": ports,
         "volumes": volumes,
         "logging": { "driver": "local" },
-    })
+    });
+    if open.has("gatehouse") {
+        service["networks"] = json!({
+            "default": {},
+            front(open): { "ipv4_address": open.subnet.proxy() },
+        });
+    }
+    service
 }
 
 fn inside(name: &str) -> String {
@@ -339,6 +410,17 @@ fn defaults(name: &str, keys: &Keys, has_goodshed: bool, is_told: bool) -> Map<S
         config.insert("signalbox".into(), signalbox);
     }
     match name {
+        "gatehouse" => {
+            let manage = format!("0.0.0.0:{MANAGE_PORT}");
+            config.insert(
+                "server".into(),
+                json!({ "listen": listen, "manage": manage }),
+            );
+            config.insert(
+                "roundhouse".into(),
+                json!({ "url": "http://roundhouse:8090" }),
+            );
+        }
         // What is not told is written out, as they refuse a file that only forgot it.
         "roundhouse" => {
             if !is_told {
@@ -375,6 +457,10 @@ fn service(component: &Component, image: &str, settings: &Settings, user: Owner)
     let name = component.name;
     let data = settings.folder.join("data").join(name);
     let usual = usual_port(name);
+    let mut published = vec![format!("127.0.0.1:{}:{usual}", component.port)];
+    if let Some(port) = component.manage_port {
+        published.push(format!("127.0.0.1:{port}:{MANAGE_PORT}"));
+    }
     let mut service = json!({
         "image": image,
         "user": format!("{}:{}", user.0, user.1),
@@ -386,7 +472,7 @@ fn service(component: &Component, image: &str, settings: &Settings, user: Owner)
         "cap_drop": ["ALL"],
         "security_opt": ["no-new-privileges:true"],
         // Nobody but this machine. Docker's ports pass by some firewalls, so this must not be left out.
-        "ports": [format!("127.0.0.1:{}:{usual}", component.port)],
+        "ports": published,
         "volumes": [
             {
                 "type": "bind",

@@ -3,12 +3,14 @@
 use std::fmt::Write;
 use std::path::Path;
 
-use crate::config::{Open, Tls, COMPONENTS, PROXY};
+use crate::config::{Open, Opened, Tls, COMPONENTS, MANAGE_PORT, PROXY};
 use crate::files;
 
 /// Where the proxy finds its files.
 pub const INSIDE: &str = "/etc/caddy";
 pub const CADDYFILE: &str = "Caddyfile";
+/// What gatehouse is called on the network that only the proxy shares with it.
+pub const GATEHOUSE: &str = "gatehouse-front";
 
 /// All that a component lets others reach. The rest, such as `/metrics`, stays on this machine.
 fn paths(component: &str) -> &'static str {
@@ -35,9 +37,17 @@ pub fn caddyfile(open: &Open) -> String {
          \t\t\tread_header 10s\n\
          \t\t\tidle 2m\n\
          \t\t}\n\
-         \t}\n\
-         }\n",
+         \t}\n",
     );
+    if open.has("gatehouse") {
+        // A certificate is asked for when a name is first used, and only for one that gatehouse serves.
+        // Without asking, anyone could have any number of them made.
+        let _ = write!(
+            file,
+            "\ton_demand_tls {{\n\t\task http://{GATEHOUSE}:{MANAGE_PORT}/hosts\n\t}}\n"
+        );
+    }
+    file.push_str("}\n");
     // Only this machine can reach it: it says that the proxy has read this file and serves.
     let status = open.status_port;
     let _ = write!(
@@ -52,6 +62,10 @@ pub fn caddyfile(open: &Open) -> String {
         Tls::Files { .. } => format!("\ttls {INSIDE}/cert.pem {INSIDE}/key.pem\n"),
     };
     for opened in &open.components {
+        if opened.name == "gatehouse" {
+            write_gatehouse(&mut file, open, *opened);
+            continue;
+        }
         let (name, outside) = (opened.name, opened.port);
         let found = COMPONENTS.into_iter().find(|(known, _)| *known == name);
         let inside = found.map_or(0, |(_, port)| port);
@@ -76,6 +90,33 @@ pub fn caddyfile(open: &Open) -> String {
         );
     }
     file
+}
+
+/// Every name that no other site has: gatehouse decides which it serves.
+fn write_gatehouse(file: &mut String, open: &Open, opened: Opened) {
+    let tls = match &open.tls {
+        Tls::Own => "\ttls internal {\n\t\ton_demand\n\t}\n".to_string(),
+        Tls::Acme => {
+            "\ttls {\n\t\ton_demand\n\t\tissuer acme {\n\t\t\tdisable_http_challenge\n\t\t}\n\t}\n"
+                .into()
+        }
+        Tls::Files { .. } => format!("\ttls {INSIDE}/cert.pem {INSIDE}/key.pem\n"),
+    };
+    let found = COMPONENTS
+        .into_iter()
+        .find(|(known, _)| *known == opened.name);
+    let inside = found.map_or(0, |(_, port)| port);
+    let outside = opened.port;
+    let _ = write!(
+        file,
+        "\nhttps://:{outside} {{\n{tls}\
+         \treverse_proxy {GATEHOUSE}:{inside} {{\n\
+         \t\ttransport http {{\n\
+         \t\t\tkeepalive 5s\n\
+         \t\t}}\n\
+         \t}}\n\
+         }}\n"
+    );
 }
 
 /// Where the certificate that others have to trust is put for them to fetch.
@@ -112,7 +153,12 @@ pub fn how_to_reach(open: &Open, folder: &Path) -> String {
     let address = &open.address;
     let mut said = String::from("Other machines can reach:\n");
     for one in &open.components {
-        let _ = writeln!(said, "  {:<14} https://{address}:{}", one.name, one.port);
+        let at = match one.name {
+            // Its names are those of its routes, and each has to lead here.
+            "gatehouse" => "<a name in `hosts`>",
+            _ => address,
+        };
+        let _ = writeln!(said, "  {:<14} https://{at}:{}", one.name, one.port);
     }
     said += "stationmaster decides what they may do there. Docker's ports pass by some firewalls, such as ufw.\n";
     if open.tls != Tls::Own {

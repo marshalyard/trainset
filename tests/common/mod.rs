@@ -11,20 +11,23 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use serde_json::Value;
 use tempfile::TempDir;
 
-pub const ALL: [&str; 6] = [
+pub const ALL: [&str; 7] = [
     "stationmaster",
     "goodshed",
     "logbook",
     "signalbox",
     "roundhouse",
     "pointsman",
+    "gatehouse",
 ];
 
 pub struct Machine {
     dir: TempDir,
     ports: Vec<u16>,
     /// For whatever else a test opens.
-    more: [u16; 3],
+    more: [u16; 4],
+    /// gatehouse's second port.
+    manage_port: u16,
 }
 
 impl Drop for Machine {
@@ -76,7 +79,8 @@ impl Machine {
         let machine = Self {
             dir: TempDir::new().unwrap(),
             ports: ALL.map(|_| free_port()).into(),
-            more: [free_port(), free_port(), free_port()],
+            more: [free_port(), free_port(), free_port(), free_port()],
+            manage_port: free_port(),
         };
         for folder in ["docker", "home"] {
             fs::create_dir(machine.path(folder)).unwrap();
@@ -112,6 +116,9 @@ impl Machine {
             yaml += &format!("  {name}:\n    port: {}\n", self.port(name));
             // Whatever the set says of them, so that the tests do not change with it.
             yaml += "    version: 0.0.1\n";
+            if name == "gatehouse" {
+                yaml += &format!("    manage_port: {}\n", self.manage_port);
+            }
             for (_, settings) in more.iter().filter(|(component, _)| *component == name) {
                 yaml += &format!("    {settings}\n");
             }

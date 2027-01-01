@@ -105,7 +105,7 @@ time tests/type.py "[y/N] " y sh -c "$piped"
 [ -z "$(getent group docker | cut -d: -f4)" ] || fail "someone was added to the group docker"
 [ "$(stat -c %U:%a "$HOME/.config/marshalyard/operator.key")" = "$(id -un):600" ] || fail "the key is not its owner's"
 [ "$(sudo stat -c %u:%a $yard/data/goodshed)" = 65532:700 ] || fail "wrong owner of the data"
-[ "$(running | wc -l)" = 6 ] || fail "not all of them run"
+[ "$(running | wc -l)" = 7 ] || fail "not all of them run"
 grep -q "^# name: home" "$settings" || fail "there is no file with the settings"
 [ "$(sudo docker inspect --format '{{.Config.StopTimeout}}' marshalyard-home-pointsman-1)" = 30 ] || fail "too little time to stop"
 if sudo docker logs marshalyard-home-pointsman-1 2>&1 | grep "limit on open files"; then fail "too few open files"; fi
@@ -127,7 +127,7 @@ grep -Eq "^events received +1$" "$work/said" || fail "the event was not counted"
 sudo trainset status
 
 step "nobody else can reach it"
-open=$(sudo ss -Hltn | awk '{print $4}' | grep -E ':(8030|8050|8060|8070|8080|8090)$' | grep -v '^127\.0\.0\.1:' || true)
+open=$(sudo ss -Hltn | awk '{print $4}' | grep -E ':(8030|8040|8041|8050|8060|8070|8080|8090)$' | grep -v '^127\.0\.0\.1:' || true)
 [ -z "$open" ] || fail "reachable from outside: $open"
 code=$(curl -s -o /dev/null -w '%{http_code}' -d '{}' http://127.0.0.1:8080/events)
 [ "$code" = 401 ] || fail "an event without a token got $code"
@@ -139,10 +139,25 @@ sudo ss -Hltnp | grep -E ':(443|8443) ' || true
 # As another machine would: by a name, and not over 127.0.0.1, for which Docker checks no certificate.
 address=$(hostname -I | awk '{print $1}')
 echo "$address yard.internal" | sudo tee -a /etc/hosts >/dev/null
-printf 'open:\n  address: yard.internal\n' | sudo tee -a "$settings" >/dev/null
+# A route of the API gateway to the function, at a name of its own.
+echo "$address shop.internal" | sudo tee -a /etc/hosts >/dev/null
+sudo tee -a "$settings" >/dev/null <<'EOF'
+open:
+  address: yard.internal
+  components: [goodshed, pointsman, gatehouse]
+components:
+  gatehouse:
+    config:
+      hosts: { shop.internal: { tenant: default } }
+      tenants:
+        default:
+          routes:
+            total: { host: shop.internal, path: /total, to: order-total, access: public }
+            mine: { host: shop.internal, path: /mine, to: order-total, access: stationmaster }
+EOF
 sudo trainset up | tee "$work/said"
 grep -q "https://yard.internal:443" "$work/said" || fail "it did not say where pointsman is"
-[ "$(running | wc -l)" = 7 ] || fail "the proxy does not run"
+[ "$(running | wc -l)" = 8 ] || fail "the proxy does not run"
 reach() { curl -s --cacert $yard/ca.crt -o /dev/null -w '%{http_code}' --path-as-is "$@"; }
 for path in /metrics /readyz /healthz /v2/../metrics; do
   for at in https://yard.internal https://yard.internal:8443; do
@@ -151,6 +166,15 @@ for path in /metrics /readyz /healthz /v2/../metrics; do
 done
 [ "$(reach -d '{}' https://yard.internal/events)" = 401 ] || fail "an event without a token was not refused"
 [ "$(reach https://yard.internal:8443/v2/)" = 401 ] || fail "goodshed let a stranger in"
+# As a browser would: a function at its own name, over TLS.
+answer=$(curl -s --cacert $yard/ca.crt -H 'content-type: application/json' \
+  -d '{"items":[{"price":5,"quantity":2}]}' https://shop.internal/total)
+echo "$answer" | grep -q '"total":10' || fail "the function did not answer through gatehouse: $answer"
+[ "$(reach https://shop.internal/mine)" = 401 ] || fail "a private route let a stranger in"
+[ "$(reach https://shop.internal/metrics)" = 404 ] || fail "gatehouse's metrics can be reached"
+if curl -s --cacert $yard/ca.crt --resolve "nobody.internal:443:$address" https://nobody.internal/; then
+  fail "a certificate was made for a name that nothing serves"
+fi
 sudo install -D -m 644 $yard/ca.crt /etc/docker/certs.d/yard.internal:8443/ca.crt
 trainset token --for goodshed | sudo docker login yard.internal:8443 -u token --password-stdin
 # A layer of some size that does not compress.
@@ -166,11 +190,11 @@ sudo docker logout yard.internal:8443
 sudo rm -r /etc/docker/certs.d/yard.internal:8443
 sudo cp "$work/closed.yaml" "$settings"
 sudo trainset up
-[ "$(running | wc -l)" = 6 ] || fail "the proxy still runs"
+[ "$(running | wc -l)" = 7 ] || fail "the proxy still runs"
 [ ! -e $yard/ca.crt ] || fail "the certificate is still offered"
 open=$(sudo ss -Hltn | awk '{print $4}' | grep -E ':(443|8443)$' || true)
 [ -z "$open" ] || fail "still open: $open"
-sudo sed -i '/ yard.internal$/d' /etc/hosts
+sudo sed -i '/ yard.internal$/d; / shop.internal$/d' /etc/hosts
 before=$(running)
 
 step "installing it again changes nothing"
@@ -197,7 +221,7 @@ step "a component that is gone is put back"
 sudo docker rm --force marshalyard-home-goodshed-1
 if sudo trainset status; then fail "status did not notice"; fi
 sudo trainset up
-[ "$(running | wc -l)" = 6 ] || fail "not all of them run"
+[ "$(running | wc -l)" = 7 ] || fail "not all of them run"
 
 step "memory at rest"
 sudo docker stats --no-stream --format '{{.Name}} {{.MemUsage}}'
@@ -220,7 +244,7 @@ station PUT policy/no-events \
 admins_have '["admin","no-events"]'
 sends 403 4
 time sudo trainset backup
-[ "$(running | wc -l)" = 6 ] || fail "not all of them run after the backup"
+[ "$(running | wc -l)" = 7 ] || fail "not all of them run after the backup"
 # Changed after the backup, so the restore has to undo it.
 admins_have '["admin"]'
 sends 202 4
@@ -258,7 +282,7 @@ answers 1
 step "the data goes only with its name"
 if setsid --wait sudo trainset remove --data; then fail "it asked nobody"; fi
 if tests/type.py "to go on: " yes sudo trainset remove --data; then fail "it took another name"; fi
-[ "$(running | wc -l)" = 6 ] || fail "something was stopped"
+[ "$(running | wc -l)" = 7 ] || fail "something was stopped"
 echo WORD=hush | sudo tee /etc/marshalyard/own.env >/dev/null
 tests/type.py "to go on: " home sudo trainset remove --data | tee "$work/said"
 [ ! -e $yard ] && [ "$(ls /etc/marshalyard)" = own.env ] || fail "it left too much, or too little"

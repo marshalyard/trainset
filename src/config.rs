@@ -1,6 +1,7 @@
 //! `trainset.yaml`: what this installation is like.
 
 use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 
 use serde::Deserialize;
@@ -10,23 +11,31 @@ use telegraph::config::{parse, size, Check, Errors};
 use crate::generate::{FROM_SIGNALBOX, SENDS_LINES};
 
 /// Each component with its port, in the order in which they start.
-pub const COMPONENTS: [(&str, u16); 6] = [
+pub const COMPONENTS: [(&str, u16); 7] = [
     ("stationmaster", 8060),
     ("goodshed", 8070),
     ("logbook", 8030),
     ("signalbox", 8050),
     ("roundhouse", 8090),
     ("pointsman", 8080),
+    ("gatehouse", 8040),
 ];
 
 /// The proxy that opens the platform, as Docker and the backups know it.
 pub const PROXY: &str = "proxy";
 
+/// Where gatehouse answers what only this machine, and the proxy, may ask: health, metrics and `/hosts`.
+pub const MANAGE_PORT: u16 = 8041;
+
+/// A network of its own between the proxy and gatehouse, on which each has a fixed address.
+const SUBNET: &str = "172.30.213.0/29";
+
 /// What can be opened, with the port that others then reach it on.
-const OPENABLE: [(&str, u16); 3] = [
+const OPENABLE: [(&str, u16); 4] = [
     ("stationmaster", 8444),
     ("goodshed", 8443),
     ("pointsman", 443),
+    ("gatehouse", 443),
 ];
 /// Opened unless said otherwise.
 const OPENED: [&str; 2] = ["goodshed", "pointsman"];
@@ -58,6 +67,8 @@ pub struct Component {
     pub version: Option<String>,
     /// On this machine. In its container it is always the usual one.
     pub port: u16,
+    /// gatehouse's second port, on this machine too.
+    pub manage_port: Option<u16>,
     /// The most bytes that its container may use.
     pub memory: Option<u64>,
     pub env_file: Option<PathBuf>,
@@ -75,6 +86,8 @@ pub struct Open {
     pub components: Vec<Opened>,
     /// On this machine alone.
     pub status_port: u16,
+    /// Of the network between the proxy and gatehouse.
+    pub subnet: Subnet,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +95,52 @@ pub struct Opened {
     pub name: &'static str,
     /// On all interfaces.
     pub port: u16,
+}
+
+/// A private IPv4 network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Subnet {
+    first: Ipv4Addr,
+    bits: u8,
+}
+
+impl Subnet {
+    fn parse(text: &str) -> Option<Self> {
+        let (first, bits) = text.split_once('/')?;
+        let first: Ipv4Addr = first.parse().ok()?;
+        let bits: u8 = bits.parse().ok()?;
+        // Room for Docker's own address and two of ours.
+        if !(16..=29).contains(&bits) || !first.is_private() {
+            return None;
+        }
+        let spare = u32::MAX >> bits;
+        (u32::from(first) & spare == 0).then_some(Self { first, bits })
+    }
+
+    /// The first is the network, and the next is Docker's.
+    fn at(self, place: u32) -> Ipv4Addr {
+        Ipv4Addr::from(u32::from(self.first) + place)
+    }
+
+    pub fn proxy(self) -> Ipv4Addr {
+        self.at(2)
+    }
+
+    pub fn gatehouse(self) -> Ipv4Addr {
+        self.at(3)
+    }
+}
+
+impl std::fmt::Display for Subnet {
+    fn fmt(&self, to: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(to, "{}/{}", self.first, self.bits)
+    }
+}
+
+impl Open {
+    pub fn has(&self, name: &str) -> bool {
+        self.components.iter().any(|one| one.name == name)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -102,6 +161,7 @@ struct OpenFile {
     components: Option<Vec<String>>,
     ports: Option<BTreeMap<String, u16>>,
     status_port: Option<u16>,
+    subnet: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -127,6 +187,7 @@ struct ComponentFile {
     enabled: Option<bool>,
     version: Option<String>,
     port: Option<u16>,
+    manage_port: Option<u16>,
     memory: Option<String>,
     env_file: Option<PathBuf>,
     config: Option<Value>,
@@ -176,9 +237,12 @@ pub fn load(text: &str) -> Result<Settings, Errors> {
     }
     let mut ports = BTreeMap::new();
     for component in &components {
-        if let Some(other) = ports.insert(component.port, component.name) {
-            let field = format!("components.{}.port", component.name);
-            check.fail(&field, &format!("{other} has {} already", component.port));
+        let second = component.manage_port.map(|port| ("manage_port", port));
+        for (field, port) in std::iter::once(("port", component.port)).chain(second) {
+            if let Some(other) = ports.insert(port, component.name) {
+                let field = format!("components.{}.{field}", component.name);
+                check.fail(&field, &format!("{other} has {port} already"));
+            }
         }
     }
     let open = file.open.map(|raw| open(&mut check, raw, &components));
@@ -221,8 +285,9 @@ fn open(check: &mut Check<'_>, raw: OpenFile, components: &[Component]) -> Open 
     }
     for name in &wanted {
         if !OPENABLE.iter().any(|(openable, _)| openable == name) {
-            let problem =
-                format!("{name} cannot be opened; stationmaster, goodshed and pointsman can");
+            let problem = format!(
+                "{name} cannot be opened; stationmaster, goodshed, pointsman and gatehouse can"
+            );
             check.fail("open.components", &problem);
         } else if !has(name) {
             check.fail(
@@ -236,7 +301,8 @@ fn open(check: &mut Check<'_>, raw: OpenFile, components: &[Component]) -> Open 
     // Every port that is taken on this machine, and by what.
     let mut taken: BTreeMap<u16, String> = components
         .iter()
-        .map(|one| (one.port, one.name.into()))
+        .flat_map(|one| [Some(one.port), one.manage_port].map(|port| (port, one.name)))
+        .filter_map(|(port, name)| Some((port?, name.into())))
         .collect();
     if status_port == 0 || taken.insert(status_port, PROXY.into()).is_some() {
         check.fail("open.status_port", "must be a port that nothing else has");
@@ -252,7 +318,15 @@ fn open(check: &mut Check<'_>, raw: OpenFile, components: &[Component]) -> Open 
             continue;
         }
         let port = port.unwrap_or(usual);
-        if let Some(other) = taken.insert(port, format!("open {name}")) {
+        // Each has a name of its own there: pointsman the installation's, gatehouse all others.
+        let shared = name == "gatehouse"
+            && taken
+                .get(&port)
+                .is_some_and(|other| other == "open pointsman");
+        if let Some(other) = taken
+            .insert(port, format!("open {name}"))
+            .filter(|_| !shared)
+        {
             check.fail(&field, &format!("{other} has {port} already"));
         }
         opened.push(Opened { name, port });
@@ -273,7 +347,17 @@ fn open(check: &mut Check<'_>, raw: OpenFile, components: &[Component]) -> Open 
             check.fail("open.tls", problem);
         }
     }
+    let subnet = raw.subnet.as_deref().unwrap_or(SUBNET);
+    let subnet = Subnet::parse(subnet).unwrap_or_else(|| {
+        let problem = "must be a private network from /16 to /29, such as 172.30.213.0/29";
+        check.fail("open.subnet", problem);
+        Subnet {
+            first: Ipv4Addr::UNSPECIFIED,
+            bits: 29,
+        }
+    });
     Open {
+        subnet,
         address,
         tls,
         components: opened,
@@ -351,6 +435,14 @@ fn component(
     {
         check.fail(&format!("{at}.env_file"), "must be a whole path");
     }
+    if raw.manage_port.is_some() && name != "gatehouse" {
+        let problem = "only gatehouse has a second port";
+        check.fail(&format!("{at}.manage_port"), problem);
+    }
+    if raw.manage_port == Some(0) {
+        check.fail(&format!("{at}.manage_port"), "must be from 1 to 65535");
+    }
+    let manage_port = (name == "gatehouse").then(|| raw.manage_port.unwrap_or(MANAGE_PORT));
     let memory = raw
         .memory
         .map(|memory| check.value(&format!("{at}.memory"), Some(memory), 0, size));
@@ -372,7 +464,24 @@ fn component(
         let problem = "trainset decides this, as it connects the components";
         check.fail(&format!("{at}.config.signalbox"), problem);
     }
+    let fixed: &[(&str, &str)] = match name {
+        "gatehouse" => &[("server", "manage"), ("roundhouse", "url")],
+        _ => &[],
+    };
+    for (section, key) in fixed {
+        if config
+            .get(*section)
+            .is_some_and(|set| set.get(key).is_some())
+        {
+            let field = format!("{at}.config.{section}.{key}");
+            check.fail(
+                &field,
+                "trainset decides this, as it connects the components",
+            );
+        }
+    }
     Component {
+        manage_port,
         name,
         version: raw.version,
         port: raw.port.unwrap_or(usual),
