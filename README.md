@@ -168,7 +168,7 @@ components:
 
 `up` lets every component check its new settings before it changes any. If one refuses them, everything stays as it was.
 The exception is roundhouse when it, goodshed or turntable does not run yet, as it checks functions by fetching them: it is then
-checked just before it starts. Then only the components that differ are restarted, one after the other. If one is not ready after 60 seconds, or
+checked just before it starts. Then only the components that differ are restarted, one after the other. The order of settings makes no difference. If one is not ready after 60 seconds, or
 `TRAINSET_PATIENCE`, `up` stops there and shows what it wrote.
 
 gatehouse is not restarted when only `hosts`, `domain`, `defaults`, `tenants` or a document of an API changes: it reads

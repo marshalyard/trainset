@@ -385,6 +385,8 @@ before=$(calls)
 [ "$(hook application/json)" = 202 ] || fail "the second webhook was not taken"
 for _ in $(seq 60); do [ "$(calls)" -gt "$before" ] && break; sleep 1; done
 [ "$(calls)" -gt "$before" ] || fail "the webhook did not reach the function"
+# A small one, as the answer comes before the body has been read.
+echo '{}' >"$work/hook.json"
 [ "$(hook application/cloudevents+json)" = 415 ] || fail "a stranger could write the event itself"
 [ "$(reach https://shop.internal/metrics)" = 404 ] || fail "gatehouse's metrics can be reached"
 if curl -s --cacert $yard/ca.crt --resolve "nobody.internal:443:$address" https://nobody.internal/; then

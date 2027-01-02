@@ -243,7 +243,7 @@ pub fn generate(settings: &Settings, keys: &Keys, user: Owner) -> Result<Generat
                 front(open): { "ipv4_address": open.subnet.gatehouse(), "aliases": [proxy::GATEHOUSE] },
             });
         }
-        let mut all = format!("{version}\n{service}\n{}", pretty(&Value::Object(fixed)));
+        let mut rest = pretty(&Value::Object(fixed));
         let again = (name == "gatehouse").then(|| {
             let files = extra.iter().flat_map(|(name, content)| [name, content]);
             let files: Vec<&String> = files.chain([&config]).collect();
@@ -251,12 +251,13 @@ pub fn generate(settings: &Settings, keys: &Keys, user: Owner) -> Result<Generat
         });
         if let Some(path) = &component.env_file {
             match secrets(path) {
-                Ok(secrets) => all += &secrets,
+                Ok(secrets) => rest += &secrets,
                 Err(problem) => problems.push(format!("components.{name}.env_file: {problem}")),
             }
         }
         parts.push(Part {
             name,
+            hash: fingerprint(&version, &service, &rest),
             version,
             image,
             port: component.manage_port.unwrap_or(component.port),
@@ -264,7 +265,6 @@ pub fn generate(settings: &Settings, keys: &Keys, user: Owner) -> Result<Generat
             config,
             extra,
             service,
-            hash: sha256(&all),
             again,
         });
     }
@@ -413,7 +413,7 @@ fn turntable_parts(
             port: 0,
             also: None,
             extra: Vec::new(),
-            hash: sha256(format!("{version}\n{service}\n{config}")),
+            hash: fingerprint(version, &service, &config),
             config,
             service,
             again: None,
@@ -508,13 +508,14 @@ fn opening(
     }
     let config = proxy::caddyfile(open);
     let service = proxy_service(open, &image, &extra, settings, user);
-    let mut all = format!("{version}\n{service}\n{config}");
+    let mut rest = config.clone();
     for (_, content) in &extra {
-        all += content;
+        rest += content;
     }
     let status = open.status_port;
     Ok(Part {
         name: PROXY,
+        hash: fingerprint(&version, &service, &rest),
         version,
         image,
         port: status,
@@ -522,7 +523,6 @@ fn opening(
         config,
         extra,
         service,
-        hash: sha256(&all),
         again: None,
     })
 }
@@ -735,7 +735,19 @@ fn secrets(path: &Path) -> Result<String, String> {
 }
 
 fn pretty(value: &Value) -> String {
-    format!("{value:#}\n")
+    format!("{:#}\n", sorted(value))
+}
+
+/// Who writes the same settings in another order means the same.
+fn sorted(value: &Value) -> Value {
+    let mut value = value.clone();
+    value.sort_all_objects();
+    value
+}
+
+/// What decides whether a container is started anew.
+fn fingerprint(version: &str, service: &Value, rest: &str) -> String {
+    sha256(format!("{version}\n{}\n{rest}", sorted(service)))
 }
 
 /// The settings that differ, by name. Their values may be secrets.
@@ -759,5 +771,22 @@ fn compare(at: &str, old: &Value, new: &Value, into: &mut Vec<String>) {
     for key in keys {
         let of = |map: &Map<String, Value>| map.get(key).cloned().unwrap_or_default();
         compare(&format!("{at}.{key}"), &of(before), &of(after), into);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A newer trainset may put the same things together in another order.
+    #[test]
+    fn the_same_service_has_the_same_fingerprint() {
+        let one = json!({ "image": "a", "networks": { "x": {}, "y": { "b": 1, "a": [2, 1] } } });
+        let same = json!({ "networks": { "y": { "a": [2, 1], "b": 1 }, "x": {} }, "image": "a" });
+        let other = json!({ "image": "a", "networks": { "x": {}, "y": { "b": 1, "a": [1, 2] } } });
+        assert_eq!(fingerprint("1", &one, ""), fingerprint("1", &same, ""));
+        assert_ne!(fingerprint("1", &one, ""), fingerprint("1", &other, ""));
+        assert_ne!(fingerprint("1", &one, ""), fingerprint("2", &one, ""));
+        assert_ne!(fingerprint("1", &one, ""), fingerprint("1", &one, "more"));
     }
 }

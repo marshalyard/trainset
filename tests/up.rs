@@ -110,6 +110,20 @@ fn one_setting_restarts_one_component() {
 }
 
 #[test]
+fn the_order_of_settings_changes_nothing() {
+    let machine = Machine::new();
+    machine.up();
+    let config = "config: { limits: { tenant: 20GiB, layer: 1GiB }, log: { b: 1, a: 2 } }";
+    machine.set(&[("goodshed", config)]);
+    assert_eq!(machine.restarted(|| drop(machine.up())), ["goodshed"]);
+    let config = "config: { log: { a: 2, b: 1 }, limits: { layer: 1GiB, tenant: 20GiB } }";
+    machine.set(&[("goodshed", config)]);
+    assert_eq!(machine.restarted(|| drop(machine.up())), [""; 0]);
+    let plan = machine.run("plan").text;
+    assert!(plan.starts_with("Everything is as"), "{plan}");
+}
+
+#[test]
 fn if_one_refuses_its_settings_nothing_is_changed() {
     let machine = Machine::new();
     machine.up();
