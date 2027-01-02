@@ -442,6 +442,38 @@ before=$(calls)
 [ "$(hook application/json)" = 202 ] || fail "the second webhook was not taken"
 for _ in $(seq 60); do [ "$(calls)" -gt "$before" ] && break; sleep 1; done
 [ "$(calls)" -gt "$before" ] || fail "the webhook did not reach the function"
+echo '{"order":42}' >"$work/hook.json"
+# The same event reaches whoever listens, without a function: gatehouse, pointsman, gatehouse, and the proxy.
+cat >"$declared/news.yaml" <<'EOF'
+kind: Subscription
+tenant: default
+name: news
+match: { type: order.received }
+to: { channel: news }
+---
+kind: Route
+tenant: default
+name: news
+host: shop.internal
+path: /news
+channel: all
+access: public
+EOF
+declare_it news.yaml || fail "the channel was not taken"
+curl -sN --max-time 60 --cacert $yard/ca.crt "$shop/news" |
+  while read -r line; do echo "$(date +%s%3N) $line"; done >"$work/news" &
+listener=$!
+for _ in $(seq 30); do grep -q ' retry:' "$work/news" && break; sleep 1; done
+grep -q ' retry:' "$work/news" || fail "nobody can listen to the channel"
+sent=$(date +%s%3N)
+[ "$(hook application/json)" = 202 ] || fail "the third webhook was not taken"
+for _ in $(seq 20); do grep -q ' data: {"order":42}' "$work/news" && break; sleep 1; done
+kill "$listener" || true
+cat "$work/news"
+grep -q ' event: order.received' "$work/news" || fail "the event did not reach who listens"
+grep -q ' data: {"order":42}' "$work/news" || fail "the event came without its data"
+echo "from the webhook to the browser: $(($(grep ' event: ' "$work/news" | head -1 | cut -d' ' -f1) - sent)) ms"
+for gone in subscription/news route/news; do yard "$version" delete $gone || fail "$gone was not deleted"; done
 # A small one, as the answer comes before the body has been read.
 echo '{}' >"$work/hook.json"
 [ "$(hook application/cloudevents+json)" = 415 ] || fail "a stranger could write the event itself"
