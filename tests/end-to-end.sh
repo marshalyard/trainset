@@ -165,8 +165,14 @@ cat >"$work/image/slow" <<'EOF'
 printf 'Content-Type: text/event-stream\r\n\r\n'
 for n in 1 2 3; do printf 'data: %s\n\n' "$n"; sleep 1; done
 EOF
-chmod 755 "$work/image/serve" "$work/image/slow"
-printf 'FROM busybox:1.37\nCOPY serve /serve\nCOPY slow /cgi-bin/slow\nCMD ["/serve"]\n' >"$work/image/Dockerfile"
+# Another answer each time, which may be kept.
+cat >"$work/image/once" <<'EOF'
+#!/bin/sh
+printf 'Content-Type: text/plain\r\nCache-Control: max-age=600\r\n\r\n'
+cat /proc/sys/kernel/random/uuid
+EOF
+chmod 755 "$work/image/serve" "$work/image/slow" "$work/image/once"
+printf 'FROM busybox:1.37\nCOPY serve /serve\nCOPY slow once /cgi-bin/\nCMD ["/serve"]\n' >"$work/image/Dockerfile"
 trainset token --for goodshed | sudo docker login localhost:8070 -u token --password-stdin
 sudo docker build --quiet --tag localhost:8070/default/caller:v1 "$work/image"
 sudo docker push --quiet localhost:8070/default/caller:v1
@@ -463,6 +469,15 @@ path: /cgi-bin/slow
 to: slow
 access: public
 stream: true
+---
+kind: Route
+tenant: default
+name: once
+host: shop.internal
+path: /cgi-bin/once
+to: slow
+access: public
+cache: { max: 10m }
 EOF
 declare_it slow.yaml || fail "the route that streams was not taken"
 for _ in $(seq 30); do code=$(reach "$shop/cgi-bin/slow") && [ "$code" = 200 ] && break; sleep 1; done
@@ -472,7 +487,19 @@ curl -sN --cacert $yard/ca.crt "$shop/cgi-bin/slow" |
 [ "$(wc -l <"$work/pieces")" = 3 ] || fail "not all pieces arrived"
 took=$(($(tail -1 "$work/pieces" | cut -d' ' -f1) - $(head -1 "$work/pieces" | cut -d' ' -f1)))
 [ "$took" -ge 1500 ] || fail "the pieces arrived together, within $took ms"
-for gone in route/slow function/slow; do yard "$version" delete $gone || fail "$gone was not deleted"; done
+# An answer that may be kept is given again, until there is a new version of the function.
+once() { curl -s --cacert $yard/ca.crt "$shop/cgi-bin/once"; }
+for _ in $(seq 30); do kept=$(once); [ "$(once)" = "$kept" ] && break; sleep 1; done
+case $kept in ????????-*) ;; *) fail "the route with a cache said $kept" ;; esac
+[ "$(once)" = "$kept" ] || fail "the answer was not kept"
+sed -i 's/timeout: 60s/timeout: 50s/' "$declared/slow.yaml"
+declare_it slow.yaml || fail "the new version was not taken"
+for _ in $(seq 60); do
+  now=$(once)
+  case $now in "$kept") sleep 1 ;; ????????-*) break ;; *) sleep 1 ;; esac
+done
+case $now in "$kept") fail "the answer of the old version is still given" ;; ????????-*) ;; *) fail "the new version said $now" ;; esac
+for gone in route/slow route/once function/slow; do yard "$version" delete $gone || fail "$gone was not deleted"; done
 sudo cp "$work/opened.yaml" "$settings"
 sudo trainset up
 sudo install -D -m 644 $yard/ca.crt /etc/docker/certs.d/yard.internal:8443/ca.crt
