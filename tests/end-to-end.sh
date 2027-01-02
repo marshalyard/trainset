@@ -196,6 +196,21 @@ functions() { sudo docker ps --all --quiet --filter label=marshalyard.turntable=
 [ "$(functions | wc -l)" = 1 ] || fail "not one instance"
 for _ in $(seq 60); do [ -z "$(functions)" ] && break; sleep 1; done
 [ -z "$(functions)" ] || fail "it still runs although nobody calls it"
+# What it wrote says which container it was.
+yard "$version" logs function/caller | tee "$work/lines"
+grep -Eq "^[0-9:.]+  #[0-9a-f]{4}  wget: " "$work/lines" || fail "its lines do not say where they are from"
+# It cost memory also while nobody called it.
+for _ in $(seq 60); do
+  yard "$version" usage >"$work/said" && grep -Eq "^function/caller .* GiB hours of memory$" "$work/said" && break
+  sleep 1
+done
+grep -Eq "^function/caller .* GiB hours of memory$" "$work/said" || { cat "$work/said"; fail "what it cost was not counted"; }
+# One that is to stay warm is there without a call.
+sed -i 's/idle_after: 5s/idle_after: 5s, min_instances: 1/' "$work/image/caller.yaml"
+(cd "$work/image" && yard "$version" apply -f caller.yaml) || fail "it cannot be kept warm"
+for _ in $(seq 60); do [ -n "$(functions)" ] && break; sleep 1; done
+sleep 12
+[ "$(functions | wc -l)" = 1 ] || fail "none is kept warm"
 # Docker makes its socket anew when it starts, and the containers.
 sudo systemctl restart docker
 for _ in $(seq 60); do curl -sf http://127.0.0.1:8090/readyz >/dev/null && break; sleep 1; done
@@ -232,8 +247,12 @@ for _ in $(seq 60); do [ "$(send 1)" = 202 ] && break; sleep 1; done
 
 step "opened, others reach it over TLS and nothing more"
 sudo cp "$settings" "$work/closed.yaml"
-# What else listens there, if anything, as `up` then refuses.
-sudo ss -Hltnp | grep -E ':(443|8443) ' || true
+# Some of GitHub's machines have a program of their own on port 443, which `up` refuses to share.
+taken=$(sudo ss -Hltn | awk '{print $4}' | grep -E ':(443|8443)$' || true)
+port=443
+case $taken in *:443*) port=4443 ;; esac
+echo "pointsman and gatehouse are opened on port $port"
+yard_at=https://yard.internal:$port shop=https://shop.internal:$port
 # As another machine would: by a name, and not over 127.0.0.1, for which Docker checks no certificate.
 address=$(hostname -I | awk '{print $1}')
 echo "$address yard.internal" | sudo tee -a /etc/hosts >/dev/null
@@ -256,6 +275,7 @@ sudo tee -a "$settings" >/dev/null <<EOF
 open:
   address: yard.internal
   components: [goodshed, pointsman, gatehouse]
+  ports: { pointsman: $port, gatehouse: $port }
 components:
   gatehouse:
     config:
@@ -269,24 +289,24 @@ components:
             orders: { host: shop.internal, path: /api, spec: '$work/api.yaml' }
 EOF
 sudo trainset up | tee "$work/said"
-grep -q "https://yard.internal:443" "$work/said" || fail "it did not say where pointsman is"
+grep -q "$yard_at" "$work/said" || fail "it did not say where pointsman is"
 [ "$(running | wc -l)" = 8 ] || fail "the proxy does not run"
 reach() { curl -s --cacert $yard/ca.crt -o /dev/null -w '%{http_code}' --path-as-is "$@"; }
 for path in /metrics /readyz /healthz /v2/../metrics; do
-  for at in https://yard.internal https://yard.internal:8443; do
+  for at in "$yard_at" https://yard.internal:8443; do
     [ "$(reach "$at$path")" = 404 ] || fail "$at$path can be reached"
   done
 done
-[ "$(reach -d '{}' https://yard.internal/events)" = 401 ] || fail "an event without a token was not refused"
+[ "$(reach -d '{}' "$yard_at/events")" = 401 ] || fail "an event without a token was not refused"
 [ "$(reach https://yard.internal:8443/v2/)" = 401 ] || fail "goodshed let a stranger in"
 # As a browser would: a function at its own name, over TLS.
 answer=$(curl -s --cacert $yard/ca.crt -H 'content-type: application/json' \
-  -d '{"items":[{"price":5,"quantity":2}]}' https://shop.internal/total)
+  -d '{"items":[{"price":5,"quantity":2}]}' "$shop/total")
 echo "$answer" | grep -q '"total":10' || fail "the function did not answer through gatehouse: $answer"
 answer=$(curl -s --cacert $yard/ca.crt -H 'content-type: application/json' \
-  -d '{"items":[{"price":5,"quantity":2}]}' 'https://shop.internal/api/total?n=1')
+  -d '{"items":[{"price":5,"quantity":2}]}' "$shop/api/total?n=1")
 echo "$answer" | grep -q '"total":10' || fail "the function did not answer through the API: $answer"
-[ "$(reach -H 'content-type: application/json' -d '{}' 'https://shop.internal/api/total?n=x')" = 400 ] \
+[ "$(reach -H 'content-type: application/json' -d '{}' "$shop/api/total?n=x")" = 400 ] \
   || fail "a parameter that does not fit was let through"
 # A change of the document is taken while gatehouse runs, and a bad one is refused before it gets there.
 began() { sudo docker inspect --format '{{.State.StartedAt}}' "$(sudo docker ps --quiet --filter label=com.docker.compose.service=gatehouse)"; }
@@ -294,19 +314,19 @@ before=$(began)
 sed -i 's|/total:|/sum:|; s|application/json: {}|application/json: { schema: { type: object, required: [items] } }|' "$work/api.yaml"
 sudo trainset up
 [ "$(began)" = "$before" ] || fail "gatehouse was restarted for a change of a document"
-[ "$(reach -H 'content-type: application/json' -d '{}' https://shop.internal/api/total)" = 404 ] \
+[ "$(reach -H 'content-type: application/json' -d '{}' "$shop/api/total")" = 404 ] \
   || fail "the old path of the API is still served"
-[ "$(reach -H 'content-type: application/json' -d '{}' https://shop.internal/api/sum)" = 400 ] \
+[ "$(reach -H 'content-type: application/json' -d '{}' "$shop/api/sum")" = 400 ] \
   || fail "a body that does not fit was let through"
-[ "$(reach -H 'content-type: application/json' -d '{"items":[{"price":5,"quantity":2}]}' https://shop.internal/api/sum)" = 200 ] \
+[ "$(reach -H 'content-type: application/json' -d '{"items":[{"price":5,"quantity":2}]}' "$shop/api/sum")" = 200 ] \
   || fail "the function did not answer at its new path"
 cp "$work/api.yaml" "$work/good.yaml"
 echo 'webhooks: {}' >>"$work/api.yaml"
 if sudo trainset up; then fail "a document that gatehouse refuses was taken"; fi
-[ "$(reach -H 'content-type: application/json' -d '{"items":[{"price":5,"quantity":2}]}' https://shop.internal/api/sum)" = 200 ] \
+[ "$(reach -H 'content-type: application/json' -d '{"items":[{"price":5,"quantity":2}]}' "$shop/api/sum")" = 200 ] \
   || fail "a refused document changed what is served"
 mv "$work/good.yaml" "$work/api.yaml"
-[ "$(reach https://shop.internal/mine)" = 401 ] || fail "a private route let a stranger in"
+[ "$(reach "$shop/mine")" = 401 ] || fail "a private route let a stranger in"
 
 # The same with yard, which is told first, so that `up` changes from one to the other.
 declared=$work/declared
@@ -333,7 +353,7 @@ path: /declared
 spec: ./orders.yaml
 EOF
 declare_it() { (cd "$declared" && yard "$version" apply -f "$1"); }
-order_at() { reach -H 'content-type: application/json' -d '{"items":[{"price":5,"quantity":2}]}' "https://shop.internal$1"; }
+order_at() { reach -H 'content-type: application/json' -d '{"items":[{"price":5,"quantity":2}]}' "$shop$1"; }
 # Waits until an order to this path is answered with this.
 orders() {
   for _ in $(seq 60); do
@@ -351,9 +371,10 @@ sudo tee -a "$settings" >/dev/null <<EOF
 open:
   address: yard.internal
   components: [goodshed, pointsman, gatehouse]
+  ports: { pointsman: $port, gatehouse: $port }
 EOF
 sudo trainset up
-[ "$(reach https://shop.internal/mine)" = 404 ] || fail "a route that is not in the file any more is still served"
+[ "$(reach "$shop/mine")" = 404 ] || fail "a route that is not in the file any more is still served"
 declare_it host.yaml || fail "the host was not taken"
 declare_it shop.yaml || fail "the routes were not taken"
 orders 200 /declared/sum
@@ -368,6 +389,26 @@ declare_it shop.yaml || true
 sleep 5
 [ "$(order_at /declared/add)" = 200 ] || fail "a bad version of the API changed what is served"
 [ "$(began)" = "$before" ] || fail "gatehouse was restarted for something that was declared"
+# A route for the users of an application. With a token that nobody signed, 401 says that gatehouse has the keys of a real
+# provider, and 503 that it could not fetch them.
+cat >"$declared/users.yaml" <<'EOF'
+kind: Route
+tenant: default
+name: users
+host: shop.internal
+path: /users
+to: order-total
+access: { jwt: { issuer: https://token.actions.githubusercontent.com, audience: shop } }
+EOF
+declare_it users.yaml || fail "the route for users was not taken"
+made_up=$(printf '{"alg":"RS256","kid":"none"}' | base64 -w0 | tr -d =).$(printf '{"sub":"x"}' | base64 -w0 | tr -d =).AAAA
+for _ in $(seq 30); do
+  code=$(reach -H "authorization: Bearer $made_up" "$shop/users")
+  [ "$code" = 401 ] && break
+  sleep 2
+done
+[ "$code" = 401 ] || fail "a token that nobody signed got $code"
+[ "$(reach "$shop/users")" = 401 ] || fail "a user without a token was let in"
 # A webhook: answered at once, and an event for the subscription to `order.*`. It is larger than an event may be without
 # gatehouse.
 cat >"$declared/hook.yaml" <<'EOF'
@@ -380,7 +421,7 @@ event: { type: order.received }
 access: public
 EOF
 declare_it hook.yaml || fail "the webhook was not taken"
-hook() { reach -H "content-type: $1" --data-binary "@$work/hook.json" https://shop.internal/hooks/orders; }
+hook() { reach -H "content-type: $1" --data-binary "@$work/hook.json" "$shop/hooks/orders"; }
 printf '{"items":[{"price":5,"quantity":2}],"note":"%s"}' "$(head -c 200000 /dev/zero | tr '\0' x)" >"$work/hook.json"
 for _ in $(seq 60); do code=$(hook application/json) && [ "$code" != 404 ] && break; sleep 1; done
 [ "$code" = 202 ] || fail "the webhook got $code"
@@ -391,8 +432,8 @@ for _ in $(seq 60); do [ "$(calls)" -gt "$before" ] && break; sleep 1; done
 # A small one, as the answer comes before the body has been read.
 echo '{}' >"$work/hook.json"
 [ "$(hook application/cloudevents+json)" = 415 ] || fail "a stranger could write the event itself"
-[ "$(reach https://shop.internal/metrics)" = 404 ] || fail "gatehouse's metrics can be reached"
-if curl -s --cacert $yard/ca.crt --resolve "nobody.internal:443:$address" https://nobody.internal/; then
+[ "$(reach "$shop/metrics")" = 404 ] || fail "gatehouse's metrics can be reached"
+if curl -s --cacert $yard/ca.crt --resolve "nobody.internal:$port:$address" "https://nobody.internal:$port/"; then
   fail "a certificate was made for a name that nothing serves"
 fi
 sudo install -D -m 644 $yard/ca.crt /etc/docker/certs.d/yard.internal:8443/ca.crt
@@ -412,8 +453,8 @@ sudo cp "$work/closed.yaml" "$settings"
 sudo trainset up
 [ "$(running | wc -l)" = 7 ] || fail "the proxy still runs"
 [ ! -e $yard/ca.crt ] || fail "the certificate is still offered"
-open=$(sudo ss -Hltn | awk '{print $4}' | grep -E ':(443|8443)$' || true)
-[ -z "$open" ] || fail "still open: $open"
+open=$(sudo ss -Hltn | awk '{print $4}' | grep -E ':(443|4443|8443)$' || true)
+[ "$open" = "$taken" ] || fail "still open: $open"
 sudo sed -i '/ yard.internal$/d; / shop.internal$/d' /etc/hosts
 before=$(running)
 

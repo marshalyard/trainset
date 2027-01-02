@@ -56,7 +56,7 @@ yard() {
   sudo docker run --rm --network host --user "$(id -u):$(id -g)" -v "$PWD:/work:ro" -w /work \
     -v "$HOME/.config/marshalyard/operator.key:/key:ro" -e STATIONMASTER_KEY=/key \
     -e STATIONMASTER_ACCOUNT=stationmaster::account/owner \
-    --entrypoint /usr/local/bin/yard ghcr.io/marshalyard/signalbox:0.16.0 "$@"
+    --entrypoint /usr/local/bin/yard ghcr.io/marshalyard/signalbox:0.19.0 "$@"
 }
 yard apply -f resize.yaml
 yard get function
@@ -282,6 +282,9 @@ says so first. The file is not part of a backup, so keep it where you keep `trai
 - **gatehouse sees who calls.** The proxy reaches it over a network of their own and is the one that it believes about
   that. `open.subnet` moves that network if `172.30.213.0/29` is taken.
 - **`access: public` is for anyone who reaches the port.** `stationmaster` asks for a token and a policy.
+- **Users of your application** sign in at a provider of your choice, and gatehouse [checks their
+  tokens](https://github.com/marshalyard/gatehouse#users-of-an-application). One on your own network has to be named in
+  `components.gatehouse.config.server.allow_internal`.
 
 ## Where everything is
 
