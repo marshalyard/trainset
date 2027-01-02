@@ -422,6 +422,34 @@ for _ in $(seq 30); do
 done
 [ "$code" = 401 ] || fail "a token that nobody signed got $code"
 [ "$(reach "$shop/users")" = 401 ] || fail "a user without a token was let in"
+# A key for a program of someone else. `yard` makes it, and the file has only its hash.
+(cd "$declared" && yard "$version" new-key partner) >"$declared/key.yaml" 2>"$work/key" || fail "no key was made"
+key=$(grep -o 'yard_[0-9a-f]*' "$work/key")
+if grep -q "${key#yard_}" "$declared/key.yaml"; then fail "the key itself is in the file"; fi
+cat >>"$declared/key.yaml" <<'EOF'
+rate: 2/h
+---
+kind: Route
+tenant: default
+name: partner
+host: shop.internal
+path: /partner
+to: order-total
+access: key
+EOF
+declare_it key.yaml || fail "the key was not taken"
+with_key() {
+  reach -H "x-api-key: $1" -H 'content-type: application/json' -d '{"items":[{"price":5,"quantity":2}]}' "$shop/partner"
+}
+[ "$(order_at /partner)" = 401 ] || fail "a program without a key was let in"
+[ "$(with_key "yard_$(printf %064d 0)")" = 401 ] || fail "a made-up key was let in"
+for expected in 200 200 429; do
+  code=$(with_key "$key")
+  [ "$code" = $expected ] || fail "with the key it got $code and not $expected"
+done
+yard "$version" delete key/partner || fail "the key was not deleted"
+[ "$(with_key "$key")" = 401 ] || fail "a deleted key still lets in"
+yard "$version" delete route/partner || fail "the route was not deleted"
 # A webhook: answered at once, and an event for the subscription to `order.*`. It is larger than an event may be without
 # gatehouse.
 cat >"$declared/hook.yaml" <<'EOF'

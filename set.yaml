@@ -1,8 +1,8 @@
 # The versions that are tested together. A digest is that of the image for all architectures:
 #   docker buildx imagetools inspect ghcr.io/marshalyard/<name>:<version>
 stationmaster:
-  version: 0.9.0
-  digest: sha256:a08109517410c8f35059720f8d680ef6fd23ccc0e14dedcfe5c7990c8d266149
+  version: 0.10.0
+  digest: sha256:4f45604fe2001f2dd2973d6a3548e85f90239776b5bee4fe7c0d8ba90462416f
 goodshed:
   version: 0.8.1
   digest: sha256:230d83e561046e28eac4ff8ceec73f50c55358018140c5c0b60f6453b43a6988
@@ -10,8 +10,8 @@ logbook:
   version: 0.9.0
   digest: sha256:be11672e3dc13180a1f2b107c442b4f5b7ad76265deb1676baaff744749245cf
 signalbox:
-  version: 0.22.0
-  digest: sha256:3e0845904707e42ee43065cefeccbfe3a01a226991865ec06dd7d9415a048b62
+  version: 0.23.0
+  digest: sha256:c503436940757b87152029bfce0b80ef3b4094600177053400ffbcaacb6375ea
 roundhouse:
   version: 0.24.0
   digest: sha256:affaa74950168b9f5584a8c2bcc4a199470f5e5bd826f8f4f0e7e8f14794bf17
@@ -23,8 +23,8 @@ pointsman:
   version: 0.14.0
   digest: sha256:443045b38800e2f9bf54c1a22a3ef072d6f00a7cf849bfc297a0cadfc99e1346
 gatehouse:
-  version: 0.13.0
-  digest: sha256:7add22f159ab6cf529865b25a85c8a5010284f0874f73824cc6b4a6caae1f116
+  version: 0.14.1
+  digest: sha256:06d8eb36c6129a164950c098b688204c92150d2692f2ec432c3958af650ede93
 # Not one of ours: Caddy, which `open` puts in front.
 proxy:
   version: 2.11.9-alpine

@@ -56,7 +56,7 @@ yard() {
   sudo docker run --rm --network host --user "$(id -u):$(id -g)" -v "$PWD:/work:ro" -w /work \
     -v "$HOME/.config/marshalyard/operator.key:/key:ro" -e STATIONMASTER_KEY=/key \
     -e STATIONMASTER_ACCOUNT=stationmaster::account/owner \
-    --entrypoint /usr/local/bin/yard ghcr.io/marshalyard/signalbox:0.22.0 "$@"
+    --entrypoint /usr/local/bin/yard ghcr.io/marshalyard/signalbox:0.23.0 "$@"
 }
 yard apply -f resize.yaml
 yard get function
@@ -285,6 +285,7 @@ says so first. The file is not part of a backup, so keep it where you keep `trai
 - **Users of your application** sign in at a provider of your choice, and gatehouse [checks their
   tokens](https://github.com/marshalyard/gatehouse#users-of-an-application). One on your own network has to be named in
   `components.gatehouse.config.server.allow_internal`.
+- **A partner's program** calls a route with a key. [`yard new-key`](https://github.com/marshalyard/signalbox#keys) makes one.
 
 ## Where everything is
 
