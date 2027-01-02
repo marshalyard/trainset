@@ -93,6 +93,20 @@ fn only_turntable_gets_docker_and_it_gets_nothing_else() {
 }
 
 #[test]
+fn with_gvisor_it_does_not_warn() {
+    let with = |engine: &str| {
+        made(&format!(
+            "components: {{ turntable: {{ enabled: true, config: {{ engine: {engine} }} }} }}"
+        ))
+    };
+    let gvisor = with("{ runtime: runsc }");
+    assert!(gvisor.warnings.is_empty(), "{:?}", gvisor.warnings);
+    assert_eq!(config(&gvisor, "turntable")["engine"]["runtime"], "runsc");
+    assert_eq!(with("{ runtime: runc }").warnings.len(), 1);
+    assert_eq!(with("{}").warnings.len(), 1);
+}
+
+#[test]
 fn the_gate_is_told_only_what_it_needs() {
     let before = made("components: { turntable: { enabled: true } }");
     let after =

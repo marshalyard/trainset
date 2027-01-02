@@ -132,6 +132,10 @@ container: { port: 8080 }
 The container starts with the first call and stops when nobody calls. [roundhouse](https://github.com/marshalyard/roundhouse#readme)
 says what else can be set.
 
+- **A second wall:** with [gVisor](https://gvisor.dev/docs/user_guide/install/), a function talks to a kernel in a program
+  and not to the machine's. Install it, run `sudo runsc install` and `sudo systemctl reload docker`, and set
+  `components.turntable.config.engine.runtime` to `runsc`. Each instance then needs 64 MiB or more, and starts slower.
+  It is not reviewed for people who do not trust each other yet.
 - **It needs Docker 28 or later.** `up` says so if yours is older, and changes nothing.
 - **Only turntable gets Docker,** and it has no network. Its second half, `turntable-gate`, passes calls to functions and their
   requests to the outside, and does not have Docker. Neither has a port. roundhouse asks both through files in

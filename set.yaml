@@ -17,8 +17,8 @@ roundhouse:
   digest: sha256:1b4797be2b7516eb56e1341a0e1dce132030399c08c9824fa357646835533f2e
 # Only installed if `components.turntable.enabled` is true.
 turntable:
-  version: 0.3.0
-  digest: sha256:2d3d9a1f35d56130d2a2d51323910aa3c0d20b020d712b4157c09d04d0a704f3
+  version: 0.3.1
+  digest: sha256:5e04aba2ee1941e0e11d2b54f4fab04b412e5e74f3126f1a45f466ee02e160f5
 pointsman:
   version: 0.13.0
   digest: sha256:0253588457367546781884972e6d34b537aef0a3e32c45a0d604b1e804133860

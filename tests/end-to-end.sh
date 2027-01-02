@@ -200,6 +200,25 @@ for _ in $(seq 60); do [ -z "$(functions)" ] && break; sleep 1; done
 sudo systemctl restart docker
 for _ in $(seq 60); do curl -sf http://127.0.0.1:8090/readyz >/dev/null && break; sleep 1; done
 called
+# The same behind gVisor. It is refused while that is not installed, and nothing changes.
+sudo sed -i 's/turntable: { enabled: true }/turntable: { enabled: true, config: { engine: { runtime: runsc } } }/' "$settings"
+if sudo trainset up 2>"$work/said"; then fail "it took a runtime that is not there"; fi
+grep -q 'no runtime `runsc`' "$work/said" || { cat "$work/said"; fail "it does not say what is missing"; }
+called
+(
+  cd "$(mktemp -d)"
+  from=https://storage.googleapis.com/gvisor/releases/release/latest/$(uname -m)
+  curl -fsSL --remote-name-all "$from/gvisor.tar.zstd" "$from/gvisor.tar.zstd.sha512"
+  sha512sum -c gvisor.tar.zstd.sha512
+  sudo tar --zstd -xf gvisor.tar.zstd -C /usr/local/bin
+  sudo runsc install
+  sudo systemctl reload docker
+)
+sudo trainset up
+called
+echo "with gVisor, answered after $time s"
+[ "$(head -4 "$work/answer" | tr '\n' ' ')" = "yes no no no " ] || fail "with gVisor, it could call: $(cat "$work/answer")"
+sudo docker inspect --format '{{.HostConfig.Runtime}}' $(functions) | grep -qx runsc || fail "it does not run with gVisor"
 sudo cp "$work/without.yaml" "$settings"
 sudo trainset up
 [ -z "$(functions)" ] || fail "a function runs on without turntable"

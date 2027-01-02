@@ -160,11 +160,15 @@ pub fn generate(settings: &Settings, keys: &Keys, user: Owner) -> Result<Generat
                 settings,
                 user,
             ));
-            warnings.push(
-                "functions can run in containers, and a mistake in the kernel is enough to get out of one: \
-                 let only those declare functions whose code you trust"
-                    .into(),
-            );
+            let engine = turntable.config.get("engine");
+            // gVisor is a second wall in front of the kernel.
+            if engine.and_then(|engine| engine["runtime"].as_str()) != Some("runsc") {
+                warnings.push(
+                    "functions can run in containers, and a mistake in the kernel is enough to get out of one: \
+                     let only those declare functions whose code you trust"
+                        .into(),
+                );
+            }
         }
         let (image, version) = image_of(component, &mut set, &mut warnings)?;
         // Where signalbox can say it, the component is told to ask, unless someone wrote it here.
