@@ -156,10 +156,17 @@ for url in http://example.com/ http://example.org/ http://goodshed:8070/v2/ http
   if wget -T 10 -qO /dev/null $url; then echo yes; else echo no; fi
 done >/tmp/www/index.html
 id -u >>/tmp/www/index.html
+ln -s /cgi-bin /tmp/www/cgi-bin
 exec httpd -f -p "$PORT" -h /tmp/www
 EOF
-chmod 755 "$work/image/serve"
-printf 'FROM busybox:1.37\nCOPY serve /serve\nCMD ["/serve"]\n' >"$work/image/Dockerfile"
+# An answer that is written bit by bit. It is in the image, as nothing in a function's /tmp can be run.
+cat >"$work/image/slow" <<'EOF'
+#!/bin/sh
+printf 'Content-Type: text/event-stream\r\n\r\n'
+for n in 1 2 3; do printf 'data: %s\n\n' "$n"; sleep 1; done
+EOF
+chmod 755 "$work/image/serve" "$work/image/slow"
+printf 'FROM busybox:1.37\nCOPY serve /serve\nCOPY slow /cgi-bin/slow\nCMD ["/serve"]\n' >"$work/image/Dockerfile"
 trainset token --for goodshed | sudo docker login localhost:8070 -u token --password-stdin
 sudo docker build --quiet --tag localhost:8070/default/caller:v1 "$work/image"
 sudo docker push --quiet localhost:8070/default/caller:v1
@@ -436,6 +443,38 @@ echo '{}' >"$work/hook.json"
 if curl -s --cacert $yard/ca.crt --resolve "nobody.internal:$port:$address" "https://nobody.internal:$port/"; then
   fail "a certificate was made for a name that nothing serves"
 fi
+# What a function writes bit by bit arrives like that, through roundhouse, gatehouse and the proxy.
+sudo cp "$settings" "$work/opened.yaml"
+printf 'components:\n  turntable: { enabled: true }\n' | sudo tee -a "$settings" >/dev/null
+sudo trainset up
+cat >"$declared/slow.yaml" <<'EOF'
+kind: Function
+tenant: default
+name: slow
+runtime: container
+code: caller:v1
+timeout: 60s
+---
+kind: Route
+tenant: default
+name: slow
+host: shop.internal
+path: /cgi-bin/slow
+to: slow
+access: public
+stream: true
+EOF
+declare_it slow.yaml || fail "the route that streams was not taken"
+for _ in $(seq 30); do code=$(reach "$shop/cgi-bin/slow") && [ "$code" = 200 ] && break; sleep 1; done
+[ "$code" = 200 ] || fail "the route that streams got $code"
+curl -sN --cacert $yard/ca.crt "$shop/cgi-bin/slow" |
+  while read -r line; do case $line in data:*) echo "$(date +%s%3N) $line" ;; esac; done | tee "$work/pieces"
+[ "$(wc -l <"$work/pieces")" = 3 ] || fail "not all pieces arrived"
+took=$(($(tail -1 "$work/pieces" | cut -d' ' -f1) - $(head -1 "$work/pieces" | cut -d' ' -f1)))
+[ "$took" -ge 1500 ] || fail "the pieces arrived together, within $took ms"
+for gone in route/slow function/slow; do yard "$version" delete $gone || fail "$gone was not deleted"; done
+sudo cp "$work/opened.yaml" "$settings"
+sudo trainset up
 sudo install -D -m 644 $yard/ca.crt /etc/docker/certs.d/yard.internal:8443/ca.crt
 trainset token --for goodshed | sudo docker login yard.internal:8443 -u token --password-stdin
 # A layer of some size that does not compress.

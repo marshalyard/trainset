@@ -10,11 +10,11 @@ logbook:
   version: 0.9.0
   digest: sha256:be11672e3dc13180a1f2b107c442b4f5b7ad76265deb1676baaff744749245cf
 signalbox:
-  version: 0.19.0
-  digest: sha256:10a09f3446f36ad22a174f46275396780f295bc0f3e80cb2f3a86e5f65409ed9
+  version: 0.20.0
+  digest: sha256:9c16f40379e24d6077c41f26710b1a63f4fcde6924ae79ae98697e6e4570b072
 roundhouse:
-  version: 0.23.0
-  digest: sha256:bf560ae05bb411cce14e3dda747c7cba705d59f68ccc57826e4cdccfc30dc9e2
+  version: 0.24.0
+  digest: sha256:affaa74950168b9f5584a8c2bcc4a199470f5e5bd826f8f4f0e7e8f14794bf17
 # Only installed if `components.turntable.enabled` is true.
 turntable:
   version: 0.3.5
@@ -23,8 +23,8 @@ pointsman:
   version: 0.13.0
   digest: sha256:0253588457367546781884972e6d34b537aef0a3e32c45a0d604b1e804133860
 gatehouse:
-  version: 0.10.0
-  digest: sha256:8b3142fa2deafcb5dc330157920daad11c0ce90e0094f67d5195c09b65dd6c63
+  version: 0.11.0
+  digest: sha256:5b97f0416f59639ff2c4ba5056f7af75bfc8470f85113c87c4f0bfdc909bf782
 # Not one of ours: Caddy, which `open` puts in front.
 proxy:
   version: 2.11.9-alpine
