@@ -465,7 +465,11 @@ fn component(
         check.fail(&format!("{at}.config.signalbox"), problem);
     }
     let fixed: &[(&str, &str)] = match name {
-        "gatehouse" => &[("server", "manage"), ("roundhouse", "url")],
+        "gatehouse" => &[
+            ("server", "manage"),
+            ("roundhouse", "url"),
+            ("pointsman", "url"),
+        ],
         _ => &[],
     };
     for (section, key) in fixed {

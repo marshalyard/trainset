@@ -660,10 +660,28 @@ fn gatehouse_is_part_of_it_and_answers_trainset_on_its_own_port() {
     assert_eq!(roundhouse["server"]["max_request_size"], "1MiB");
     assert_eq!(roundhouse["server"]["max_response_size"], "10MiB");
 
+    // Nor may pointsman refuse what it is handed.
+    assert_eq!(gatehouse["pointsman"]["url"], "http://pointsman:8080");
+    assert_eq!(
+        config(&made, "pointsman")["server"]["max_event_size"],
+        "1MiB"
+    );
+
     let without = self::made("components: { gatehouse: { enabled: false } }");
-    assert!(config(&without, "roundhouse")["server"]
-        .get("max_request_size")
-        .is_none());
+    for (name, size) in [
+        ("roundhouse", "max_request_size"),
+        ("pointsman", "max_event_size"),
+    ] {
+        assert!(config(&without, name)["server"].get(size).is_none());
+    }
+    let without = self::made("components: { pointsman: { enabled: false } }");
+    assert!(config(&without, "gatehouse")["pointsman"].is_null());
+    let own =
+        self::made("components: { pointsman: { config: { server: { max_event_size: 128KiB } } } }");
+    assert_eq!(
+        config(&own, "pointsman")["server"]["max_event_size"],
+        "128KiB"
+    );
 }
 
 #[test]
@@ -680,6 +698,10 @@ fn what_connects_gatehouse_cannot_be_set() {
         (
             "config: { roundhouse: { url: 'http://elsewhere' } }",
             "config.roundhouse.url",
+        ),
+        (
+            "config: { pointsman: { url: 'http://elsewhere' } }",
+            "config.pointsman.url",
         ),
         (
             "config: { logbook: { url: 'http://elsewhere' } }",

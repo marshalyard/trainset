@@ -56,7 +56,7 @@ yard() {
   sudo docker run --rm --network host --user "$(id -u):$(id -g)" -v "$PWD:/work:ro" -w /work \
     -v "$HOME/.config/marshalyard/operator.key:/key:ro" -e STATIONMASTER_KEY=/key \
     -e STATIONMASTER_ACCOUNT=stationmaster::account/owner \
-    --entrypoint /usr/local/bin/yard ghcr.io/marshalyard/signalbox:0.14.0 "$@"
+    --entrypoint /usr/local/bin/yard ghcr.io/marshalyard/signalbox:0.15.0 "$@"
 }
 yard apply -f resize.yaml
 yard get function
@@ -203,6 +203,10 @@ spec: ./catalog.yaml           # next to this file, in the folder where you run 
 
 Now `https://shop.example/orders/42` runs the function `order-total`. gatehouse takes each change while it runs, and
 what is wrong with one tenant's leaves the others as they are.
+
+**For a webhook,** write `event: { type: order.received }` in place of `to`. The sender gets `202` as soon as the event is
+stored, and [subscriptions](#declare-functions-and-subscriptions) get it, with retries. It can be 1 MiB large, as any
+event can while gatehouse is enabled.
 
 **Without `yard`,** the same goes into `trainset.yaml`:
 

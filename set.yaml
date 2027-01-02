@@ -10,17 +10,17 @@ logbook:
   version: 0.8.1
   digest: sha256:54e4c25caa258a792981e68ac19fba9125c78663028fcf65263d82eb4080e035
 signalbox:
-  version: 0.14.0
-  digest: sha256:4394e3fae9fdda4c6ec454b7ae76aa3fab78a7771c188fdcbf32a7caef504470
+  version: 0.15.0
+  digest: sha256:e7763c990a82305b53ba76d7b45646980a4d2531c8b497da6d4645e46f566b43
 roundhouse:
   version: 0.17.1
   digest: sha256:f2d2c53bfa9d8b80c8ecf28726dda5845c65f39b4344b5cc73efa0756d7d396c
 pointsman:
-  version: 0.12.1
-  digest: sha256:555b394245fa1dea1452d5e95f634f89513311c5a790c343d3f7b20407c69938
+  version: 0.13.0
+  digest: sha256:0253588457367546781884972e6d34b537aef0a3e32c45a0d604b1e804133860
 gatehouse:
-  version: 0.8.2
-  digest: sha256:c4d8b4e73391d77bf946561688cd90af159708a3ae49dd64ae5ffccee26f7ea3
+  version: 0.9.1
+  digest: sha256:df49cbe8c17f16b15530f309d48d752a8887f90af2f8a2a1e770a488a45498b7
 # Not one of ours: Caddy, which `open` puts in front.
 proxy:
   version: 2.11.9-alpine

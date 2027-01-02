@@ -172,6 +172,18 @@ pub fn generate(settings: &Settings, keys: &Keys, user: Owner) -> Result<Generat
                 server.extend(sizes);
             }
         }
+        // And what it hands over to pointsman, such as a webhook.
+        if name == "pointsman" && has_gatehouse {
+            if let Some(server) = config.get_mut("server").and_then(Value::as_object_mut) {
+                server.insert("max_event_size".into(), json!("1MiB"));
+            }
+        }
+        if name == "gatehouse" && has("pointsman") {
+            config.insert(
+                "pointsman".into(),
+                json!({ "url": "http://pointsman:8080" }),
+            );
+        }
         if let Some(open) = behind.filter(|_| name == "gatehouse") {
             // The proxy says who called, and nothing else is believed about that.
             let server = config.get_mut("server").and_then(Value::as_object_mut);

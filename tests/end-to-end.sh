@@ -277,6 +277,27 @@ declare_it shop.yaml || true
 sleep 5
 [ "$(order_at /declared/add)" = 200 ] || fail "a bad version of the API changed what is served"
 [ "$(began)" = "$before" ] || fail "gatehouse was restarted for something that was declared"
+# A webhook: answered at once, and an event for the subscription to `order.*`. It is larger than an event may be without
+# gatehouse.
+cat >"$declared/hook.yaml" <<'EOF'
+kind: Route
+tenant: default
+name: hook
+host: shop.internal
+path: /hooks/*
+event: { type: order.received }
+access: public
+EOF
+declare_it hook.yaml || fail "the webhook was not taken"
+hook() { reach -H "content-type: $1" --data-binary "@$work/hook.json" https://shop.internal/hooks/orders; }
+printf '{"items":[{"price":5,"quantity":2}],"note":"%s"}' "$(head -c 200000 /dev/zero | tr '\0' x)" >"$work/hook.json"
+for _ in $(seq 60); do code=$(hook application/json) && [ "$code" != 404 ] && break; sleep 1; done
+[ "$code" = 202 ] || fail "the webhook got $code"
+before=$(calls)
+[ "$(hook application/json)" = 202 ] || fail "the second webhook was not taken"
+for _ in $(seq 60); do [ "$(calls)" -gt "$before" ] && break; sleep 1; done
+[ "$(calls)" -gt "$before" ] || fail "the webhook did not reach the function"
+[ "$(hook application/cloudevents+json)" = 415 ] || fail "a stranger could write the event itself"
 [ "$(reach https://shop.internal/metrics)" = 404 ] || fail "gatehouse's metrics can be reached"
 if curl -s --cacert $yard/ca.crt --resolve "nobody.internal:443:$address" https://nobody.internal/; then
   fail "a certificate was made for a name that nothing serves"
