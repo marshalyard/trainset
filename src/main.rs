@@ -9,7 +9,7 @@ use tokio::runtime::{Builder, Runtime};
 
 use trainset::config::{self, Settings};
 use trainset::platform::{token, Me};
-use trainset::{backup, docker, files, install, manage, proxy, up, update};
+use trainset::{backup, docker, files, generate, install, manage, proxy, up, update};
 
 const USAGE: &str = "usage:
   trainset up       make the platform as the file says; also changes and repairs it
@@ -90,7 +90,11 @@ fn load(path: &Path) -> Result<Settings, String> {
 }
 
 fn run_plan() -> Result<(), String> {
-    let (plan, warnings) = up::plan(&load(&path())?, &Me::find(&env)?)?;
+    let settings = load(&path())?;
+    let (plan, warnings) = up::plan(&settings, &Me::find(&env)?)?;
+    if settings.wants_gvisor() && docker::gvisor() == docker::Found::Missing {
+        eprintln!("warning: gVisor is missing; `up` shows how to install it, and asks first");
+    }
     for warning in warnings {
         eprintln!("warning: {warning}");
     }
@@ -148,6 +152,7 @@ fn run_update() -> Result<(), String> {
     }
     let (plan, _) = up::plan(&settings, &me)?;
     if plan.is_empty() {
+        gvisor(&settings, &me)?;
         println!("Everything is up to date: trainset {own}.");
         return Ok(());
     }
@@ -174,6 +179,27 @@ fn runtime() -> Result<Runtime, String> {
     runtime.map_err(|problem| problem.to_string())
 }
 
+/// Before anything is changed, as functions would otherwise have one wall less than the file says.
+fn gvisor(settings: &Settings, me: &Me) -> Result<(), String> {
+    if !settings.wants_gvisor() {
+        return Ok(());
+    }
+    let (found, tested) = (docker::gvisor(), generate::gvisor()?);
+    let about = files::read(Path::new("/etc/os-release"))?.unwrap_or_default();
+    let warning = install::gvisor(
+        &found,
+        &tested,
+        (&about, std::env::consts::ARCH),
+        me.is_root(),
+        &mut install::ask,
+        &mut install::run,
+    )?;
+    if let Some(warning) = warning {
+        eprintln!("warning: {warning}");
+    }
+    Ok(())
+}
+
 fn run_up() -> Result<(), String> {
     let (path, me, patience) = (path(), Me::find(&env)?, patience()?);
     let settings = load(&path)?;
@@ -181,6 +207,7 @@ fn run_up() -> Result<(), String> {
         let about = files::read(Path::new("/etc/os-release"))?.unwrap_or_default();
         install::docker(&about, me.is_root(), &mut install::ask, &mut install::run)?;
     }
+    gvisor(&settings, &me)?;
     // First, as it says how to go on if something is refused. All of it is a comment.
     if files::read(&path)?.is_none() {
         if let Some(folder) = path.parent() {

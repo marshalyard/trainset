@@ -90,6 +90,15 @@ impl Settings {
     pub fn sockets(&self) -> PathBuf {
         self.folder.join("run")
     }
+
+    /// Whether functions are to run behind gVisor.
+    pub fn wants_gvisor(&self) -> bool {
+        let engine = self
+            .turntable
+            .as_ref()
+            .and_then(|one| one.config.get("engine"));
+        engine.is_some_and(|engine| engine["runtime"] == "runsc")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

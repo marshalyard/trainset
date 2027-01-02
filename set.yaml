@@ -13,12 +13,12 @@ signalbox:
   version: 0.16.0
   digest: sha256:962eba4aa364a4905cf7389898b75fb1f1b165cad377a7c6543f2001d9f99dfd
 roundhouse:
-  version: 0.21.0
-  digest: sha256:1b4797be2b7516eb56e1341a0e1dce132030399c08c9824fa357646835533f2e
+  version: 0.21.1
+  digest: sha256:6a5019cb41fc66cb859c3f54ba00d140ae9bcfcc14a70fcc1647514829bde640
 # Only installed if `components.turntable.enabled` is true.
 turntable:
-  version: 0.3.1
-  digest: sha256:5e04aba2ee1941e0e11d2b54f4fab04b412e5e74f3126f1a45f466ee02e160f5
+  version: 0.3.2
+  digest: sha256:b4ad927212604766d80666f702564ece6941ceb8095e88db7cdd19117a37ed00
 pointsman:
   version: 0.13.0
   digest: sha256:0253588457367546781884972e6d34b537aef0a3e32c45a0d604b1e804133860
@@ -29,3 +29,10 @@ gatehouse:
 proxy:
   version: 2.11.9-alpine
   digest: sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+# Not an image, but a program for the machine: `up` offers it if `engine.runtime` of turntable is `runsc`. Its sums are at
+#   https://storage.googleapis.com/gvisor/releases/release/<version>/<arch>/gvisor.tar.zstd.sha512
+gvisor:
+  version: "20261228.0"
+  sha512:
+    x86_64: 4f1d599f3e72167a983111f6754be2915d649c90efba0dcd647b9096a8ba11132ea4a7f0ff956415e1a3315f41ac2e81fe231a8ac588da30cb5089c3a1c0b4a8
+    aarch64: 818a8015053e66d347823453d8cf0bd6b0346c7573c6d4ec829caf0cf35bb7f03ed179767520d8675377e5ee9bdccffbf0d109ab0b95558ce3b15483b8ec6b86

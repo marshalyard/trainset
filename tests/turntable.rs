@@ -279,6 +279,34 @@ fn a_docker_that_is_not_fit_is_named() {
 }
 
 #[test]
+fn without_gvisor_nothing_is_changed_if_functions_are_to_run_behind_it() {
+    let machine = Machine::new();
+    machine.up();
+    let behind = "enabled: true\n    config: { engine: { runtime: runsc } }";
+    machine.set(&[("turntable", behind)]);
+    let plan = machine.run("plan").text;
+    assert!(plan.contains("gVisor is missing"), "{plan}");
+    // Nobody is there to be asked, so it shows what to do.
+    let restarted = machine.restarted(|| {
+        let said = machine.alone(&["up"]);
+        assert!(
+            !said.ok && said.text.contains("runsc install"),
+            "{}",
+            said.text
+        );
+    });
+    assert_eq!(restarted, [""; 0]);
+    assert_eq!(machine.processes().len(), ALL.len());
+
+    // One from a package is its owner's.
+    let runtimes = json!({ "runsc": { "path": "/usr/bin/runsc" } });
+    fs::write(machine.path("docker/runtimes.json"), runtimes.to_string()).unwrap();
+    let said = machine.up();
+    assert!(!said.contains("gVisor"), "{said}");
+    assert_eq!(machine.processes().len(), ALL.len() + 2);
+}
+
+#[test]
 fn a_mistake_in_its_settings_changes_nothing() {
     let machine = Machine::new();
     machine.up();

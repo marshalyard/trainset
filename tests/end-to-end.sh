@@ -202,20 +202,23 @@ for _ in $(seq 60); do curl -sf http://127.0.0.1:8090/readyz >/dev/null && break
 called
 # The same behind gVisor. It is refused while that is not installed, and nothing changes.
 sudo sed -i 's/turntable: { enabled: true }/turntable: { enabled: true, config: { engine: { runtime: runsc } } }/' "$settings"
-if sudo trainset up 2>"$work/said"; then fail "it took a runtime that is not there"; fi
-grep -q 'no runtime `runsc`' "$work/said" || { cat "$work/said"; fail "it does not say what is missing"; }
+if sudo setsid --wait trainset up 2>"$work/said"; then fail "it took a runtime that is not there"; fi
+grep -q "gVisor is missing" "$work/said" || { cat "$work/said"; fail "it does not say what is missing"; }
 called
-(
-  cd "$(mktemp -d)"
-  from=https://storage.googleapis.com/gvisor/releases/release/latest/$(uname -m)
-  curl -fsSL --remote-name-all "$from/gvisor.tar.zstd" "$from/gvisor.tar.zstd.sha512"
-  sha512sum -c gvisor.tar.zstd.sha512
-  sudo tar --zstd -xf gvisor.tar.zstd -C /usr/local/bin
-  sudo runsc install
-  sudo systemctl reload docker
-)
-sudo trainset up
+if tests/type.py "[y/N] " n sudo trainset up; then fail "it went on without gVisor"; fi
+if command -v runsc; then fail "gVisor was installed after a no"; fi
+tests/type.py "[y/N] " y sudo trainset up
 called
+# It is the tested one, so there is nothing to ask.
+sudo setsid --wait trainset up 2>&1 | tee "$work/said"
+if grep gVisor "$work/said"; then fail "it is not content with its own gVisor"; fi
+# An older one still is a wall. It says so, and goes on.
+sudo mv /usr/local/bin/runsc /usr/local/bin/runsc.new
+printf '#!/bin/sh\necho "runsc version release-20200101.0"\n' | sudo tee /usr/local/bin/runsc >/dev/null
+sudo chmod 755 /usr/local/bin/runsc
+sudo setsid --wait trainset up 2>&1 | tee "$work/said"
+grep -q "gVisor 20200101.0 is installed" "$work/said" || fail "it does not say that gVisor is old"
+sudo mv /usr/local/bin/runsc.new /usr/local/bin/runsc
 echo "with gVisor, answered after $time s"
 [ "$(head -4 "$work/answer" | tr '\n' ' ')" = "yes no no no " ] || fail "with gVisor, it could call: $(cat "$work/answer")"
 sudo docker inspect --format '{{.HostConfig.Runtime}}' $(functions) | grep -qx runsc || fail "it does not run with gVisor"

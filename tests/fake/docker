@@ -182,6 +182,8 @@ def docker(args):
     if (HOME / "down").exists():
         fail("Cannot connect to the Docker daemon")
     match args:
+        case ["info", "--format", "{{json .Runtimes}}"]:
+            print(json.dumps(load(HOME / "runtimes.json", {"runc": {"path": "runc"}})))
         case ["info", *_] | ["compose", "version"]:
             print("fake")
         case ["ps", *rest]:

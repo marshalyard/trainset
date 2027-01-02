@@ -28,7 +28,7 @@
 #   turntable:
 #     enabled: true             # default false; it gets Docker, and nothing else here does
 #     config:
-#       engine: { runtime: runc } # or runsc, once gVisor is installed
+#       engine: { runtime: runc } # or runsc, for gVisor, which `up` offers to install
 #       limits: { memory: 2GiB, memory_per_instance: 1GiB }  # of all instances together, and of each
 
 # A function, and the events that it gets. Push its code to localhost:8070/default/resize first. Not with `yard`.

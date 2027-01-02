@@ -25,8 +25,31 @@ pub struct Tested {
     pub digest: String,
 }
 
-pub fn set() -> Result<BTreeMap<String, Tested>, String> {
+/// The gVisor that was tested, with the sum of its archive for each processor.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Gvisor {
+    pub version: String,
+    pub sha512: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct Set {
+    gvisor: Gvisor,
+    #[serde(flatten)]
+    images: BTreeMap<String, Tested>,
+}
+
+fn read_set() -> Result<Set, String> {
     parse(SET).map_err(|problem| format!("set.yaml: {problem}"))
+}
+
+pub fn set() -> Result<BTreeMap<String, Tested>, String> {
+    Ok(read_set()?.images)
+}
+
+pub fn gvisor() -> Result<Gvisor, String> {
+    Ok(read_set()?.gvisor)
 }
 
 /// Everything about one component that decides whether it has to be started again.
@@ -160,9 +183,8 @@ pub fn generate(settings: &Settings, keys: &Keys, user: Owner) -> Result<Generat
                 settings,
                 user,
             ));
-            let engine = turntable.config.get("engine");
             // gVisor is a second wall in front of the kernel.
-            if engine.and_then(|engine| engine["runtime"].as_str()) != Some("runsc") {
+            if !settings.wants_gvisor() {
                 warnings.push(
                     "functions can run in containers, and a mistake in the kernel is enough to get out of one: \
                      let only those declare functions whose code you trust"

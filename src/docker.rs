@@ -5,6 +5,8 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use serde_json::Value;
+
 use crate::generate::{FOLDER, HASH, VERSION};
 
 /// What turntable puts on all that it makes, with the name that it was given.
@@ -225,4 +227,39 @@ pub fn starts_with_machine() -> bool {
         .args(["is-enabled", "docker.service"])
         .output();
     enabled.map_or(true, |output| output.status.success())
+}
+
+/// Where `up` puts gVisor.
+const RUNSC: &str = "/usr/local/bin/runsc";
+
+/// What Docker has of gVisor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Found {
+    Missing,
+    /// This version, where `up` puts it.
+    Ours(String),
+    /// Someone else looks after it, such as a package.
+    Another,
+}
+
+pub fn gvisor() -> Found {
+    // If Docker does not answer, that is said later, with what to do.
+    let Ok(runtimes) = docker(&["info", "--format", "{{json .Runtimes}}"]) else {
+        return Found::Another;
+    };
+    let runtimes: Value = serde_json::from_str(&runtimes).unwrap_or_default();
+    let Some(runsc) = runtimes.get("runsc") else {
+        return Found::Missing;
+    };
+    if runsc["path"] != RUNSC {
+        return Found::Another;
+    }
+    let output = Command::new(RUNSC).arg("--version").output();
+    let said = output.map(|output| String::from_utf8_lossy(&output.stdout).into_owned());
+    let said = said.unwrap_or_default();
+    let version = said
+        .split_whitespace()
+        .find_map(|word| word.strip_prefix("release-"));
+    // Docker knows it, but it does not run.
+    version.map_or(Found::Missing, |version| Found::Ours(version.into()))
 }
