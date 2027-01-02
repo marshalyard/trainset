@@ -278,6 +278,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crc32c"
+version = "0.6.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f132a176423ee852e8f0a35d43088d1850966b50745be818a88b76f64b1c6cb"
+dependencies = [
+ "rustc_version",
+]
+
+[[package]]
 name = "crypto-common"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1324,6 +1333,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bfe6f213fb658c8fb95baabd5420393438cf5a98d707f5dd701d9197c705f71e"
 
 [[package]]
+name = "rustc_version"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
+dependencies = [
+ "semver",
+]
+
+[[package]]
 name = "rustix"
 version = "1.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1720,10 +1738,11 @@ checksum = "38e2e59f9899319b8392d162b49e5c1aa92bea310f46378de43eba6e47f5aebb"
 [[package]]
 name = "telegraph"
 version = "0.0.0"
-source = "git+https://github.com/marshalyard/telegraph?tag=v0.8.0#f32638e3f8e0111f4408948d88926935cbb7a6ee"
+source = "git+https://github.com/marshalyard/telegraph?tag=v0.28.0#cda270247ce78880e4257183006ca30ceb7fb934"
 dependencies = [
  "bytes",
  "cedar-policy",
+ "crc32c",
  "http",
  "http-body-util",
  "hyper",
@@ -1824,6 +1843,7 @@ version = "1.55.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a24fcb985fb3225094813ef0a31bf46ac93c9cae3c875f0930cf111b55c347ec"
 dependencies = [
+ "bytes",
  "libc",
  "mio",
  "pin-project-lite",

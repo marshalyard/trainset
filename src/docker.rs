@@ -7,6 +7,9 @@ use std::process::{Command, Stdio};
 
 use crate::generate::{FOLDER, HASH, VERSION};
 
+/// What turntable puts on all that it makes, with the name that it was given.
+const FUNCTIONS: &str = "marshalyard.turntable";
+
 /// A container as Docker shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Container {
@@ -160,6 +163,25 @@ impl Docker {
         self.stop(component)?;
         for id in self.ids(component)?.lines() {
             docker(&["rm", id])?;
+        }
+        Ok(())
+    }
+
+    /// Ends the containers of functions. Without turntable and roundhouse, nobody else would.
+    pub fn end_functions(&self) -> Result<(), String> {
+        let ours = format!("label={FUNCTIONS}={}", self.project);
+        for id in docker(&["ps", "--all", "--quiet", "--filter", &ours])?.lines() {
+            docker(&["rm", "--force", id])?;
+        }
+        Ok(())
+    }
+
+    /// Removes all that turntable made but images. Its gate must be gone, as it is on functions' networks.
+    pub fn remove_functions(&self) -> Result<(), String> {
+        self.end_functions()?;
+        let ours = format!("label={FUNCTIONS}={}", self.project);
+        for id in docker(&["network", "ls", "--quiet", "--filter", &ours])?.lines() {
+            docker(&["network", "rm", id])?;
         }
         Ok(())
     }

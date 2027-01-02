@@ -56,7 +56,7 @@ yard() {
   sudo docker run --rm --network host --user "$(id -u):$(id -g)" -v "$PWD:/work:ro" -w /work \
     -v "$HOME/.config/marshalyard/operator.key:/key:ro" -e STATIONMASTER_KEY=/key \
     -e STATIONMASTER_ACCOUNT=stationmaster::account/owner \
-    --entrypoint /usr/local/bin/yard ghcr.io/marshalyard/signalbox:0.15.0 "$@"
+    --entrypoint /usr/local/bin/yard ghcr.io/marshalyard/signalbox:0.16.0 "$@"
 }
 yard apply -f resize.yaml
 yard get function
@@ -97,6 +97,50 @@ to: resize                     # a function of the same tenant
 - **A variable** that a function names as `${API_KEY}` in tenant `shop` is `TENANT_SHOP__API_KEY` in the `env_file` of
   roundhouse.
 
+## Functions in containers
+
+An image that answers HTTP can be a function, unchanged. [turntable](https://github.com/marshalyard/turntable) starts and
+stops its containers, and is off until you ask for it in `trainset.yaml`:
+
+```yaml
+components:
+  turntable:
+    enabled: true
+```
+
+**Think before you do.** A mistake in Linux's kernel is enough to get out of a container. So let only those declare
+functions whose code you trust, in every tenant. Each `up` reminds you.
+
+After `sudo trainset up`, push an image to goodshed, and declare it with `yard apply`:
+
+```sh
+trainset token --for goodshed | sudo docker login localhost:8070 -u token --password-stdin
+sudo docker build -t localhost:8070/default/api:v1 .
+sudo docker push localhost:8070/default/api:v1
+```
+
+```yaml
+kind: Function
+tenant: default
+name: api
+runtime: container
+code: api:v1
+allow_http: ["https://api.example.com"]   # what it may call; nothing unless it is here
+container: { port: 8080 }
+```
+
+The container starts with the first call and stops when nobody calls. [roundhouse](https://github.com/marshalyard/roundhouse#readme)
+says what else can be set.
+
+- **It needs Docker 28 or later.** `up` says so if yours is older, and changes nothing.
+- **Only turntable gets Docker,** and it has no network. Its second half, `turntable-gate`, passes calls to functions and their
+  requests to the outside, and does not have Docker. Neither has a port. roundhouse asks both through files in
+  `/var/lib/marshalyard/run/`, which nobody else can open.
+- **How much functions may use** is in `components.turntable.config.limits`: by default 2 GiB and 32 instances together, and
+  1 GiB for each. [turntable's example](https://github.com/marshalyard/turntable/blob/main/turntable.example.yaml) has every setting.
+- **Their networks** are parts of `10.213.0.0/16`. `components.turntable.config.networks` moves them.
+- **To turn it off,** set `enabled` to `false`. `up` then ends what still runs. Images that it fetched stay in Docker.
+
 ## The file
 
 `/etc/marshalyard/trainset.yaml` is made by the first `up`, with everything in it as a comment. This is
@@ -112,13 +156,14 @@ components:
 
 - **Sections are merged** with what trainset sets. Anything else, lists included, replaces it.
 - **Some things are trainset's to decide:** `server.listen`, `storage.path`, `stationmaster`, `logbook`, and
-  `signalbox` of roundhouse, pointsman and gatehouse. Use `port` and `folder` instead. Of `stationmaster`, only
+  `signalbox` of roundhouse, pointsman and gatehouse, and how roundhouse and turntable find each other. Use `port` and
+  `folder` instead. Of `stationmaster`, only
   `max_age` can be set.
 - **Secrets** go in an `env_file` that nobody else can read, and `config` names them as `${NAME}`.
 - **`enabled: false`** leaves a component out. Its data stays.
 
 `up` lets every component check its new settings before it changes any. If one refuses them, everything stays as it was.
-The exception is roundhouse when it or goodshed does not run yet, as it checks functions by fetching them: it is then
+The exception is roundhouse when it, goodshed or turntable does not run yet, as it checks functions by fetching them: it is then
 checked just before it starts. Then only the components that differ are restarted, one after the other. If one is not ready after 60 seconds, or
 `TRAINSET_PATIENCE`, `up` stops there and shows what it wrote.
 
@@ -240,6 +285,7 @@ says so first. The file is not part of a backup, so keep it where you keep `trai
 | `/etc/marshalyard/trainset.yaml` | your settings; `TRAINSET_CONFIG` names another file |
 | `/var/lib/marshalyard/generated/` | what trainset makes for Docker and the components. Changes there are undone by the next `up` |
 | `/var/lib/marshalyard/data/` | what each component stores, with its private key |
+| `/var/lib/marshalyard/run/` | the files behind which turntable and its gate listen, if they are enabled |
 | `~/.config/marshalyard/operator.key` | who you are to the platform. Whoever has it can do everything |
 
 - **Only this machine can reach the platform,** unless you [open it](#opening-it-to-other-machines). Its ports are bound to `127.0.0.1`, which matters because ports that Docker

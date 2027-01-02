@@ -1,16 +1,20 @@
 //! What is asked of the components once they run.
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use http::{HeaderMap, Method, Request, StatusCode};
 use http_body_util::{BodyExt, Full, Limited};
 use serde_json::{json, Value};
-use telegraph::client::{describe, http, Http};
+use telegraph::client::{describe, http, once, Http};
 use telegraph::guard::component;
 use telegraph::identity::{Identity, Name};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixStream;
 
-use crate::config::PROXY;
+use crate::config::{Settings, GATE, PROXY, TURNTABLE};
+use crate::files;
 
 /// For one request, to this machine.
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -20,6 +24,8 @@ const BETWEEN: Duration = Duration::from_millis(100);
 /// Asks a component what everyone may know.
 pub struct Web {
     http: Http,
+    /// Where turntable and its gate listen.
+    sockets: PathBuf,
 }
 
 pub struct Station {
@@ -31,9 +37,47 @@ pub struct Station {
 }
 
 impl Web {
-    pub fn new() -> Result<Self, String> {
+    pub fn new(settings: &Settings) -> Result<Self, String> {
         let (http, _) = http(false).map_err(|problem| problem.to_string())?;
-        Ok(Self { http })
+        Ok(Self {
+            http,
+            sockets: settings.sockets(),
+        })
+    }
+
+    /// Whether turntable has Docker, and that is fit for functions.
+    async fn turntable(&self) -> Result<(), String> {
+        let stream = self.socket("turntable.sock").await?;
+        let request = Request::get("/readyz").header("host", TURNTABLE);
+        let request = request.body(Full::new(Bytes::new()));
+        let request = request.map_err(|problem| problem.to_string())?;
+        let answer = once(stream, request).await.map_err(|p| describe(&p))?;
+        if answer.status() == StatusCode::OK {
+            return Ok(());
+        }
+        let body = Limited::new(answer.into_body(), MOST).collect().await;
+        let body = body.map_err(|problem| problem.to_string())?.to_bytes();
+        Err(String::from_utf8_lossy(&body).trim().into())
+    }
+
+    /// Whether the gate answers. It has no request for that, so this is one that roundhouse makes.
+    async fn gate(&self) -> Result<(), String> {
+        let mut stream = self.socket("gate.sock").await?;
+        let answer = async {
+            stream.write_all(b"refusals\n").await?;
+            let mut answer = [0; 3];
+            stream.read_exact(&mut answer).await.map(|_| answer)
+        };
+        match answer.await.map_err(|problem| problem.to_string())? {
+            [b'o', b'k', b'\n'] => Ok(()),
+            _ => Err("it does not answer as a gate".into()),
+        }
+    }
+
+    async fn socket(&self, name: &str) -> Result<UnixStream, String> {
+        let path = self.sockets.join(name);
+        let stream = UnixStream::connect(&path).await;
+        stream.map_err(|problem| files::at(&path, &problem))
     }
 
     async fn send(
@@ -106,6 +150,16 @@ impl Web {
     }
 
     pub async fn is_ready(&self, component: &str, port: u16) -> Result<(), String> {
+        if component == TURNTABLE || component == GATE {
+            let asked = async {
+                match component {
+                    GATE => self.gate().await,
+                    _ => self.turntable().await,
+                }
+            };
+            let answer = tokio::time::timeout(TIMEOUT, asked).await;
+            return answer.unwrap_or_else(|_| Err("no answer in time".into()));
+        }
         let (status, _) = self.get(port, "/readyz").await?;
         if status != StatusCode::OK {
             return Err(format!("it answers {}", status.as_u16()));
@@ -124,9 +178,9 @@ impl Web {
 }
 
 impl Station {
-    pub fn new(owner: Identity, port: u16) -> Result<Self, String> {
+    pub fn new(owner: Identity, port: u16, settings: &Settings) -> Result<Self, String> {
         Ok(Self {
-            web: Web::new()?,
+            web: Web::new(settings)?,
             owner,
             audience: component("stationmaster")?,
             port,

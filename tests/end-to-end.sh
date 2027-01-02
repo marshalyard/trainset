@@ -139,6 +139,75 @@ open=$(sudo ss -Hltn | awk '{print $4}' | grep -E ':(8030|8040|8041|8050|8060|80
 code=$(curl -s -o /dev/null -w '%{http_code}' -d '{}' http://127.0.0.1:8080/events)
 [ "$code" = 401 ] || fail "an event without a token got $code"
 
+step "a function in a container: docker push, then call it"
+sudo cp "$settings" "$work/without.yaml"
+printf 'components:\n  turntable: { enabled: true }\n' | sudo tee -a "$settings" >/dev/null
+sudo trainset up | tee "$work/said"
+[ "$(running | wc -l)" = 9 ] || fail "turntable and its gate do not run"
+[ "$(sudo stat -c %u:%a $yard/run)" = 65532:700 ] || fail "others can open turntable's files"
+sudo trainset status
+sudo trainset plan | grep -q "Everything is as the file says" || fail "there is something to change"
+mkdir "$work/image"
+cat >"$work/image/serve" <<'EOF'
+#!/bin/sh
+# What it may call, and what not: another function's way in, and the platform itself.
+mkdir /tmp/www
+for url in http://example.com/ http://example.org/ http://goodshed:8070/v2/ http://roundhouse:8090/metrics; do
+  if wget -T 10 -qO /dev/null $url; then echo yes; else echo no; fi
+done >/tmp/www/index.html
+id -u >>/tmp/www/index.html
+exec httpd -f -p "$PORT" -h /tmp/www
+EOF
+chmod 755 "$work/image/serve"
+printf 'FROM busybox:1.37\nCOPY serve /serve\nCMD ["/serve"]\n' >"$work/image/Dockerfile"
+trainset token --for goodshed | sudo docker login localhost:8070 -u token --password-stdin
+sudo docker build --quiet --tag localhost:8070/default/caller:v1 "$work/image"
+sudo docker push --quiet localhost:8070/default/caller:v1
+sudo docker logout localhost:8070
+sudo docker image rm localhost:8070/default/caller:v1
+cat >"$work/image/caller.yaml" <<'EOF'
+kind: Function
+tenant: default
+name: caller
+runtime: container
+code: caller:v1
+timeout: 60s
+allow_http: ["http://example.com", "http://goodshed:8070"]
+container: { idle_after: 5s }
+EOF
+(cd "$work/image" && yard "$version" apply -f caller.yaml) || fail "the function was not taken"
+call_it() {
+  curl -s -o "$work/answer" -w '%{http_code} %{time_total}' http://127.0.0.1:8090/functions/caller \
+    -H "Marshalyard-Token: $(trainset token --for roundhouse)"
+}
+called() {
+  for _ in $(seq 30); do
+    read -r code time < <(call_it; echo)
+    [ "$code" = 200 ] && return
+    sleep 1
+  done
+  fail "the function in a container got $code: $(cat "$work/answer")"
+}
+called
+echo "answered after $time s"
+[ "$(head -4 "$work/answer" | tr '\n' ' ')" = "yes no no no " ] || fail "it could call: $(cat "$work/answer")"
+[ "$(tail -1 "$work/answer")" -ge 20000 ] || fail "it runs as $(tail -1 "$work/answer")"
+functions() { sudo docker ps --all --quiet --filter label=marshalyard.turntable=marshalyard-home; }
+[ "$(functions | wc -l)" = 1 ] || fail "not one instance"
+for _ in $(seq 60); do [ -z "$(functions)" ] && break; sleep 1; done
+[ -z "$(functions)" ] || fail "it still runs although nobody calls it"
+# Docker makes its socket anew when it starts, and the containers.
+sudo systemctl restart docker
+for _ in $(seq 60); do curl -sf http://127.0.0.1:8090/readyz >/dev/null && break; sleep 1; done
+called
+sudo cp "$work/without.yaml" "$settings"
+sudo trainset up
+[ -z "$(functions)" ] || fail "a function runs on without turntable"
+[ -z "$(sudo docker network ls --quiet --filter label=marshalyard.turntable=marshalyard-home)" ] || fail "its network is left"
+[ "$(running | wc -l)" = 7 ] || fail "turntable still runs"
+(cd "$work/image" && yard "$version" delete function/caller) || fail "the function was not deleted"
+for _ in $(seq 60); do [ "$(send 1)" = 202 ] && break; sleep 1; done
+
 step "opened, others reach it over TLS and nothing more"
 sudo cp "$settings" "$work/closed.yaml"
 # What else listens there, if anything, as `up` then refuses.
@@ -489,7 +558,8 @@ for _ in $(seq 60); do
   curl -s -o /dev/null http://127.0.0.1:8090/tenants/shop/functions/broken \
     -H "Marshalyard-Token: $(trainset token --for roundhouse)" --data-binary "@$work/large"
   (cd "$order" && yard "$version" logs --tenant shop) >"$work/lines" || true
-  grep -q "function/broken" "$work/lines" && break
+  # Each component sends its lines by itself, so goodshed's about the push can come after roundhouse's.
+  grep -q "function/broken" "$work/lines" && grep -q "pushed " "$work/lines" && break
   sleep 1
 done
 grep -q "function/broken" "$work/lines" || { cat "$work/lines"; fail "no line of the failed call can be read"; }

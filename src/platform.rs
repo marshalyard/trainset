@@ -184,6 +184,12 @@ impl Place {
         Ok(())
     }
 
+    /// Where turntable and its gate make the files behind which they listen. Whoever can open those can
+    /// start containers, so it is for the components alone.
+    pub fn make_sockets_folder(&self, settings: &Settings, me: &Me) -> Result<(), String> {
+        folder(&settings.sockets(), 0o700, me.component())
+    }
+
     /// How many bytes of the disk are free.
     pub fn free(&self) -> Result<u64, String> {
         let mut at: &Path = &self.folder;

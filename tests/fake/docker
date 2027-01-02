@@ -63,7 +63,9 @@ def command(file, name, args, own=None):
     """How to run a component with its file, with the names and paths of this machine. `own` is where that is written."""
     compose = json.loads(Path(file).read_text())
     service = compose["services"][name]
-    config_mount, data_mount = service["volumes"]
+    config_mount, data_mount, *sockets = service["volumes"]
+    # Only what calls functions in containers gets the files of turntable.
+    assert (name == "roundhouse" and "turntable" in compose["services"]) == bool(sockets), sockets
     source = Path(file).parent / config_mount["source"]
     if source.is_dir():
         # With other files beside it, such as the documents of APIs, where a real program can read them.
@@ -116,9 +118,26 @@ def start_proxy(file):
     return [sys.executable, __file__, "play-proxy", status], dict(os.environ), compose
 
 
+def turntable(file, name, do):
+    """turntable, or its gate. Each listens at a file, in a folder that has to be there."""
+    compose = json.loads(Path(file).read_text())
+    service = compose["services"][name]
+    sources = {one["target"]: one["source"].replace("$$", "$") for one in service["volumes"]}
+    docker = "/var/run/docker.sock"
+    assert (docker in sources) == (name == "turntable"), sources
+    config = json.loads((Path(file).parent / sources["/etc/turntable/config.yaml"]).read_text())
+    if "nonsense" in config:
+        fail("unknown field `nonsense`")
+    folder = Path(sources["/run/turntable"])
+    assert folder.is_dir(), folder
+    return [sys.executable, __file__, f"play-{do}", str(folder)], dict(os.environ), compose
+
+
 def up(file, name):
     if name == "proxy":
         program, env, compose = start_proxy(file)
+    elif name.startswith("turntable"):
+        program, env, compose = turntable(file, name, name)
     else:
         program, env, compose = command(file, name, ["run", f"/etc/{name}/config.yaml"])
     all = containers()
@@ -180,6 +199,8 @@ def docker(args):
                 fail("Error response from daemon: Address already in use")
             if (HOME / "refused-caddyfile").exists():
                 fail("Error: adapting config")
+        case ["compose", "--file", file, "run", "--rm", "--no-deps", "--no-TTY", "turntable", "check", _]:
+            turntable(file, "turntable", "check")
         case ["compose", "--file", file, "run", "--rm", "--no-deps", "--no-TTY", name, *rest]:
             if taken(file, name):
                 fail("Error response from daemon: Address already in use")
@@ -211,6 +232,7 @@ def docker(args):
             save(all)
         case ["network", "ls", "--quiet", "--filter", wanted]:
             wanted = wanted.removeprefix("label=com.docker.compose.project=")
+            wanted = wanted.replace("label=marshalyard.turntable=", "functions of ")
             print("\n".join(name for name in load(HOME / "networks.json", []) if name == wanted))
         case ["network", "rm", name]:
             (HOME / "networks.json").write_text(json.dumps([n for n in load(HOME / "networks.json", []) if n != name]))
@@ -361,10 +383,32 @@ def play_proxy(number):
     ThreadingHTTPServer(("127.0.0.1", number), Handler).serve_forever()
 
 
+def play_turntable(path, answer):
+    """Says `answer` to everyone who asks for anything."""
+    import socket
+
+    Path(path).unlink(missing_ok=True)
+    listener = socket.socket(socket.AF_UNIX)
+    listener.bind(path)
+    listener.listen()
+    while True:
+        stream, _ = listener.accept()
+        stream.recv(4096)
+        if "turntable.sock" in path and (HOME / "unfit").exists():
+            stream.sendall(b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 20\r\n\r\nDocker 26 is too old")
+        else:
+            stream.sendall(answer)
+        stream.close()
+
+
 def main():
     args = sys.argv[1:]
     if args[0] == "play-proxy":
         return play_proxy(int(args[1]))
+    if args[0] == "play-turntable":
+        return play_turntable(f"{args[1]}/turntable.sock", b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
+    if args[0] == "play-turntable-gate":
+        return play_turntable(f"{args[1]}/gate.sock", b"ok\n")
     if args[0] == "play":
         return play(args[1], args[2:])
     with open(HOME / "calls", "a") as calls:

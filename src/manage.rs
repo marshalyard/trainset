@@ -6,7 +6,7 @@ use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use crate::config::{Settings, COMPONENTS, PROXY, TEMPLATE};
+use crate::config::{Settings, COMPONENTS, GATE, ORDER, PROXY, TEMPLATE, TURNTABLE};
 use crate::docker::{starts_with_machine, Docker};
 use crate::files;
 use crate::generate::project;
@@ -23,12 +23,16 @@ const ETC: &str = "/etc/marshalyard";
 pub async fn status(settings: &Settings, me: &Me) -> Result<bool, String> {
     let (plan, warnings) = plan(settings, me)?;
     let containers = Docker::new(project(&settings.name))?.containers()?;
-    let (place, web) = (Place::new(settings), Web::new()?);
+    let (place, web) = (Place::new(settings), Web::new(settings)?);
     let mut is_well = true;
     let proxy = settings.open.as_ref().map(|open| (PROXY, open.status_port));
     let all = settings.components.iter();
     let all = all.map(|one| (one.name, one.manage_port.unwrap_or(one.port)));
-    for (name, port) in all.chain(proxy) {
+    let turntable = settings.turntable.iter();
+    let turntable = turntable.flat_map(|_| [(TURNTABLE, 0), (GATE, 0)]);
+    let mut all: Vec<_> = all.chain(turntable).chain(proxy).collect();
+    all.sort_by_key(|(name, _)| ORDER.iter().position(|one| one == name));
+    for (name, port) in all {
         let there = containers.get(name);
         let state = match there {
             None => "not installed".into(),
@@ -134,17 +138,15 @@ pub fn down(settings: &Settings) -> Result<(), String> {
         docker.stop(name)?;
         println!("  {name:<14} stopped");
     }
+    // roundhouse ends them as it stops, unless it could not.
+    docker.end_functions()?;
     println!("\nIt stays so, also after a restart of the machine, until `trainset up`.");
     Ok(())
 }
 
 /// The components, from the last that starts to the first.
 pub fn in_reverse<'a>(names: impl Iterator<Item = &'a String>) -> Vec<&'a str> {
-    // The proxy starts last, so that requests never wait for what is not there.
-    let at = |name: &str| match name {
-        PROXY => Some(COMPONENTS.len()),
-        _ => COMPONENTS.iter().position(|(known, _)| *known == name),
-    };
+    let at = |name: &str| ORDER.iter().position(|known| *known == name);
     let mut names: Vec<&str> = names.map(String::as_str).collect();
     names.sort_by_key(|name| std::cmp::Reverse(at(name)));
     names
@@ -182,6 +184,7 @@ pub fn remove(
         docker.remove(name)?;
         println!("  {name:<14} removed");
     }
+    docker.remove_functions()?;
     docker.remove_rest()?;
     if with_data {
         // One by one, as the folder could have something else in it.
@@ -198,7 +201,7 @@ pub fn remove(
         }
         let _ = fs::remove_dir(settings.folder.join("data"));
     }
-    for made in ["generated", "next", "restoring", "lock", proxy::ROOT] {
+    for made in ["generated", "next", "restoring", "run", "lock", proxy::ROOT] {
         delete(&settings.folder.join(made))?;
     }
     // These go only if nothing is left in them.

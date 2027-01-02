@@ -123,6 +123,10 @@ impl Machine {
                 yaml += &format!("    {settings}\n");
             }
         }
+        // Only there if asked for.
+        for (_, settings) in more.iter().filter(|(name, _)| *name == "turntable") {
+            yaml += &format!("  turntable:\n    version: 0.0.1\n    {settings}\n");
+        }
         fs::write(self.path("trainset.yaml"), yaml).unwrap();
     }
 

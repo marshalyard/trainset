@@ -40,7 +40,7 @@ pub async fn backup(
     patience: Duration,
 ) -> Result<PathBuf, String> {
     let (done, stopped) = copy(settings, file)?;
-    let web = Web::new()?;
+    let web = Web::new(settings)?;
     for component in &settings.components {
         if stopped.iter().any(|name| name == component.name) {
             let port = component.manage_port.unwrap_or(component.port);

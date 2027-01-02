@@ -345,9 +345,9 @@ fn tested_versions_are_named_by_digest_and_others_come_with_a_warning() {
 fn the_set_has_every_component_with_a_digest() {
     let set = set().unwrap();
     assert!(COMPONENTS.iter().all(|(name, _)| set.contains_key(*name)));
-    // And the proxy that `open` starts.
-    assert!(set.contains_key("proxy"));
-    assert_eq!(set.len(), COMPONENTS.len() + 1);
+    // And the proxy that `open` starts, and turntable.
+    assert!(set.contains_key("proxy") && set.contains_key("turntable"));
+    assert_eq!(set.len(), COMPONENTS.len() + 2);
     for (name, tested) in set {
         let digits = tested.digest.strip_prefix("sha256:").unwrap();
         assert!(digits.len() == 64 && !tested.version.is_empty(), "{name}");

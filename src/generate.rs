@@ -1,7 +1,7 @@
 //! What Docker and the components are given.
 
 use std::collections::BTreeMap;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
 use serde::Deserialize;
@@ -9,7 +9,9 @@ use serde_json::{json, Map, Value};
 use telegraph::config::parse;
 
 use crate::apis;
-use crate::config::{Component, Open, Settings, Tls, COMPONENTS, MANAGE_PORT, PROXY};
+use crate::config::{
+    Component, Open, Settings, Tls, COMPONENTS, GATE, MANAGE_PORT, PROXY, TURNTABLE,
+};
 use crate::files::{self, sha256, Owner};
 use crate::proxy;
 
@@ -33,6 +35,7 @@ pub struct Part {
     pub name: &'static str,
     pub version: String,
     pub image: String,
+    /// 0 for turntable and its gate, which have files in its place.
     pub port: u16,
     /// gatehouse's port for its clients, while `port` is the one that trainset asks.
     pub also: Option<u16>,
@@ -72,6 +75,12 @@ pub const FOLDER: &str = "marshalyard.folder";
 fn front(open: &Open) -> String {
     format!("front-{}", open.subnet.to_string().replace(['.', '/'], "-"))
 }
+
+/// The network over which the gate calls others for functions. Nothing else is on it.
+const WAY_OUT: &str = "way-out";
+
+/// Docker's own socket file.
+const DOCKER: &str = "/var/run/docker.sock";
 
 /// The name that Docker knows the installation by.
 pub fn project(name: &str) -> String {
@@ -138,20 +147,26 @@ pub fn generate(settings: &Settings, keys: &Keys, user: Owner) -> Result<Generat
     let (mut parts, mut warnings, mut problems) = (Vec::new(), Vec::new(), Vec::new());
     for component in &settings.components {
         let name = component.name;
-        let tested = set.remove(name);
-        let tested = tested.ok_or_else(|| format!("set.yaml has no {name}"))?;
-        let (image, version) = match &component.version {
-            Some(version) if *version != tested.version => {
-                warnings.push(format!("{name} {version} was not tested with the others"));
-                let image = format!("ghcr.io/marshalyard/{name}:{version}");
-                (image, version.clone())
-            }
-            _ => {
-                let Tested { version, digest } = tested;
-                let image = format!("ghcr.io/marshalyard/{name}:{version}@{digest}");
-                (image, version)
-            }
-        };
+        let turntable = settings.turntable.as_ref();
+        let turntable = turntable.filter(|_| name == "roundhouse");
+        // Before roundhouse, which is not ready without it.
+        if let Some(turntable) = turntable {
+            let (image, version) = image_of(turntable, &mut set, &mut warnings)?;
+            parts.extend(turntable_parts(
+                turntable,
+                &image,
+                &version,
+                has_goodshed.then(|| port_of(settings, "goodshed")),
+                settings,
+                user,
+            ));
+            warnings.push(
+                "functions can run in containers, and a mistake in the kernel is enough to get out of one: \
+                 let only those declare functions whose code you trust"
+                    .into(),
+            );
+        }
+        let (image, version) = image_of(component, &mut set, &mut warnings)?;
         // Where signalbox can say it, the component is told to ask, unless someone wrote it here.
         let from_signalbox = FROM_SIGNALBOX.iter().find(|one| one.component == name);
         let from_signalbox = from_signalbox.filter(|_| has_signalbox);
@@ -198,6 +213,9 @@ pub fn generate(settings: &Settings, keys: &Keys, user: Owner) -> Result<Generat
         if SENDS_LINES.contains(&name) && has_logbook {
             config.insert("logbook".into(), json!({ "url": "http://logbook:8030" }));
         }
+        if turntable.is_some() {
+            config.insert(TURNTABLE.into(), json!({}));
+        }
         merge(&mut config, &component.config);
         let mut extra = Vec::new();
         if name == "gatehouse" {
@@ -212,6 +230,9 @@ pub fn generate(settings: &Settings, keys: &Keys, user: Owner) -> Result<Generat
         }
         let config = pretty(&Value::Object(config));
         let mut service = service(component, &image, settings, user);
+        if let Some(volumes) = service["volumes"].as_array_mut() {
+            volumes.extend(turntable.map(|_| sockets(settings)));
+        }
         if let Some(open) = behind.filter(|_| name == "gatehouse") {
             service["networks"] = json!({
                 "default": {},
@@ -255,12 +276,18 @@ pub fn generate(settings: &Settings, keys: &Keys, user: Owner) -> Result<Generat
     }
     let services: Map<String, Value> = parts.iter().map(|part| part.labelled(settings)).collect();
     let mut compose = json!({ "name": project(&settings.name), "services": services });
+    let mut networks = Map::new();
     if let Some(open) = behind {
         let subnet = open.subnet.to_string();
-        compose["networks"] = json!({
-            "default": {},
-            front(open): { "ipam": { "config": [{ "subnet": subnet }] } },
-        });
+        let front_network = json!({ "ipam": { "config": [{ "subnet": subnet }] } });
+        networks.insert(front(open), front_network);
+    }
+    if settings.turntable.is_some() {
+        networks.insert(WAY_OUT.into(), json!({}));
+    }
+    if !networks.is_empty() {
+        networks.insert("default".into(), json!({}));
+        compose["networks"] = Value::Object(networks);
     }
     let mut to_check = compose.clone();
     if let Some(all) = to_check.as_object_mut() {
@@ -277,6 +304,126 @@ pub fn generate(settings: &Settings, keys: &Keys, user: Owner) -> Result<Generat
         to_check: pretty(&to_check),
         compose: pretty(&compose),
         warnings,
+    })
+}
+
+/// What it runs, and the version of that.
+fn image_of(
+    component: &Component,
+    set: &mut BTreeMap<String, Tested>,
+    warnings: &mut Vec<String>,
+) -> Result<(String, String), String> {
+    let name = component.name;
+    let tested = set.remove(name);
+    let Tested { version, digest } = tested.ok_or_else(|| format!("set.yaml has no {name}"))?;
+    Ok(match &component.version {
+        Some(other) if *other != version => {
+            warnings.push(format!("{name} {other} was not tested with the others"));
+            let image = format!("ghcr.io/marshalyard/{name}:{other}");
+            (image, other.clone())
+        }
+        _ => {
+            let image = format!("ghcr.io/marshalyard/{name}:{version}@{digest}");
+            (image, version)
+        }
+    })
+}
+
+fn port_of(settings: &Settings, name: &str) -> u16 {
+    let found = settings.components.iter().find(|one| one.name == name);
+    found.map_or(0, |one| one.port)
+}
+
+/// turntable and its gate. Only the first gets Docker, and only the second a network.
+fn turntable_parts(
+    component: &Component,
+    image: &str,
+    version: &str,
+    goodshed: Option<u16>,
+    settings: &Settings,
+    user: Owner,
+) -> [Part; 2] {
+    let project = project(&settings.name);
+    let gate = format!("{project}-{GATE}");
+    let mut config = Map::new();
+    config.insert("name".into(), json!(project));
+    config.insert("gate".into(), json!({ "container": gate }));
+    let mut registries = Map::new();
+    if let Some(port) = goodshed {
+        // Docker itself fetches images, and it is not on the platform's network.
+        registries.insert("goodshed:8070".into(), json!(format!("127.0.0.1:{port}")));
+    }
+    config.insert("registries".into(), Value::Object(registries));
+    merge(&mut config, &component.config);
+    // What the gate has no use for must not restart it.
+    let mut of_gate = config.clone();
+    of_gate.retain(|key, _| ["name", "gate", "networks"].contains(&key.as_str()));
+    of_gate.insert("registries".into(), json!({}));
+
+    let common = |file: String| {
+        let mut service = shut_in(image, user);
+        let config = json!({
+            "type": "bind",
+            "source": format!("./{file}"),
+            "target": inside(TURNTABLE),
+            "read_only": true,
+            "bind": { "create_host_path": false },
+        });
+        service["volumes"] = json!([config, sockets(settings)]);
+        if let Some(memory) = component.memory {
+            service["mem_limit"] = json!(memory.to_string());
+        }
+        service
+    };
+    let mut with_docker = common(file(TURNTABLE));
+    with_docker["network_mode"] = json!("none");
+    if let Some(volumes) = with_docker["volumes"].as_array_mut() {
+        volumes.push(json!({
+            "type": "bind",
+            "source": DOCKER,
+            "target": DOCKER,
+            "bind": { "create_host_path": false },
+        }));
+    }
+    // Without Docker there is none, and then `turntable check` says so.
+    if let Ok(socket) = std::fs::metadata(DOCKER) {
+        with_docker["group_add"] = json!([socket.gid().to_string()]);
+    }
+    let mut on_networks = common(file(GATE));
+    on_networks["command"] = json!(["gate", inside(TURNTABLE)]);
+    // turntable puts it on functions' networks by this name.
+    on_networks["container_name"] = json!(gate);
+    on_networks["networks"] = json!({ WAY_OUT: {} });
+    // Or the kernel would pass packets from one function to another.
+    on_networks["sysctls"] = json!({ "net.ipv4.ip_forward": "0" });
+    [
+        (TURNTABLE, config, with_docker),
+        (GATE, of_gate, on_networks),
+    ]
+    .map(|(name, config, service)| {
+        let config = pretty(&Value::Object(config));
+        Part {
+            name,
+            version: version.into(),
+            image: image.into(),
+            port: 0,
+            also: None,
+            extra: Vec::new(),
+            hash: sha256(format!("{version}\n{service}\n{config}")),
+            config,
+            service,
+            again: None,
+        }
+    })
+}
+
+/// The folder with the files behind which turntable and its gate listen. Nobody else can open it.
+fn sockets(settings: &Settings) -> Value {
+    json!({
+        "type": "bind",
+        "source": escaped(&settings.sockets()),
+        "target": "/run/turntable",
+        "bind": { "create_host_path": false },
     })
 }
 
@@ -414,21 +561,11 @@ fn proxy_service(
     };
     let mut volumes = vec![file(proxy::CADDYFILE), folder("data"), folder("config")];
     volumes.extend(extra.iter().map(|(name, _)| file(name)));
-    let mut service = json!({
-        "image": image,
-        "user": format!("{}:{}", user.0, user.1),
-        "restart": "unless-stopped",
-        "stop_grace_period": "30s",
-        "ulimits": { "nofile": 65536 },
-        "read_only": true,
-        "cap_drop": ["ALL"],
-        // The program in the image asks for it, and does not start without.
-        "cap_add": ["NET_BIND_SERVICE"],
-        "security_opt": ["no-new-privileges:true"],
-        "ports": ports,
-        "volumes": volumes,
-        "logging": { "driver": "local" },
-    });
+    let mut service = shut_in(image, user);
+    // The program in the image asks for it, and does not start without.
+    service["cap_add"] = json!(["NET_BIND_SERVICE"]);
+    service["ports"] = json!(ports);
+    service["volumes"] = json!(volumes);
     if open.has("gatehouse") {
         service["networks"] = json!({
             "default": {},
@@ -521,6 +658,23 @@ fn merge(into: &mut Map<String, Value>, from: &Map<String, Value>) {
     }
 }
 
+/// What holds for every container.
+fn shut_in(image: &str, user: Owner) -> Value {
+    json!({
+        "image": image,
+        "user": format!("{}:{}", user.0, user.1),
+        "restart": "unless-stopped",
+        "stop_grace_period": "30s",
+        // Each connection is an open file, and Docker's usual 1024 is soon reached.
+        "ulimits": { "nofile": 65536 },
+        "read_only": true,
+        "cap_drop": ["ALL"],
+        "security_opt": ["no-new-privileges:true"],
+        // The usual one never deletes anything.
+        "logging": { "driver": "local" },
+    })
+}
+
 fn service(component: &Component, image: &str, settings: &Settings, user: Owner) -> Value {
     let name = component.name;
     let data = settings.folder.join("data").join(name);
@@ -534,36 +688,24 @@ fn service(component: &Component, image: &str, settings: &Settings, user: Owner)
         Some(folder) => (format!("./{folder}"), format!("/etc/{name}")),
         None => (format!("./{}", file(name)), inside(name)),
     };
-    let mut service = json!({
-        "image": image,
-        "user": format!("{}:{}", user.0, user.1),
-        "restart": "unless-stopped",
-        "stop_grace_period": "30s",
-        // Each connection is an open file, and Docker's usual 1024 is soon reached.
-        "ulimits": { "nofile": 65536 },
-        "read_only": true,
-        "cap_drop": ["ALL"],
-        "security_opt": ["no-new-privileges:true"],
-        // Nobody but this machine. Docker's ports pass by some firewalls, so this must not be left out.
-        "ports": published,
-        "volumes": [
-            {
-                "type": "bind",
-                "source": source,
-                "target": target,
-                "read_only": true,
-                "bind": { "create_host_path": false },
-            },
-            {
-                "type": "bind",
-                "source": escaped(&data),
-                "target": format!("/var/lib/{name}"),
-                "bind": { "create_host_path": false },
-            },
-        ],
-        // The usual one never deletes anything.
-        "logging": { "driver": "local" },
-    });
+    let mut service = shut_in(image, user);
+    // Nobody but this machine. Docker's ports pass by some firewalls, so this must not be left out.
+    service["ports"] = json!(published);
+    service["volumes"] = json!([
+        {
+            "type": "bind",
+            "source": source,
+            "target": target,
+            "read_only": true,
+            "bind": { "create_host_path": false },
+        },
+        {
+            "type": "bind",
+            "source": escaped(&data),
+            "target": format!("/var/lib/{name}"),
+            "bind": { "create_host_path": false },
+        },
+    ]);
     if let Some(memory) = component.memory {
         service["mem_limit"] = json!(memory.to_string());
     }

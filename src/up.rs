@@ -8,7 +8,7 @@ use std::net::{Ipv4Addr, TcpListener};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use crate::config::{Settings, PROXY};
+use crate::config::{Settings, GATE, PROXY, TURNTABLE};
 use crate::docker::{starts_with_machine, Container, Docker};
 use crate::files::{self, folder};
 use crate::generate::{differences, generate, own_folder, project, Generated, Part};
@@ -194,6 +194,9 @@ pub async fn up(settings: &Settings, me: &Me, patience: Duration) -> Result<(), 
     if settings.open.is_some() {
         place.make_proxy_folders(me)?;
     }
+    if settings.turntable.is_some() {
+        place.make_sockets_folder(settings, me)?;
+    }
     let owner = owner(me)?;
     let generated = generate(settings, &place.told_keys()?, me.containers)?;
     for warning in &generated.warnings {
@@ -210,17 +213,21 @@ pub async fn up(settings: &Settings, me: &Me, patience: Duration) -> Result<(), 
         docker,
         place,
         me,
-        station: Station::new(owner, port_of(&generated, "stationmaster"))?,
+        station: Station::new(owner, port_of(&generated, "stationmaster"), settings)?,
         patience,
     };
     let is_running = |name: &str| containers.get(name).is_some_and(|there| there.is_running);
-    // roundhouse checks its functions by fetching them. By then goodshed must run, and know roundhouse.
-    let can_fetch = is_running("goodshed") && is_running("roundhouse");
+    // roundhouse checks its functions by fetching them. By then goodshed must run, and know roundhouse, and
+    // turntable too, which fetches those in containers.
+    let can_fetch = is_running("goodshed")
+        && is_running("roundhouse")
+        && (settings.turntable.is_none() || is_running(TURNTABLE) && is_running(GATE));
     let later = |part: &Part| part.name == "roundhouse" && !can_fetch;
     let next = up.place.next();
     up.write_all(&next, &generated)?;
     let checked = changed(&generated, &plan)
-        .filter(|part| !later(part))
+        // The gate's file is a part of turntable's, and only that one has the Docker to check it with.
+        .filter(|part| !later(part) && part.name != GATE)
         .try_for_each(|part| up.check(&next, part));
     // Whatever came of it. What is used is written again.
     let _ = fs::remove_dir_all(&next);
@@ -229,6 +236,12 @@ pub async fn up(settings: &Settings, me: &Me, patience: Duration) -> Result<(), 
     let live = up.place.generated();
     for (name, _, change) in &plan.0 {
         if *change == Change::Remove {
+            if name == TURNTABLE {
+                // Until this is done it stays, so that an `up` that is cut off is finished by the next.
+                up.docker.stop(TURNTABLE)?;
+                up.docker.remove(GATE)?;
+                up.docker.remove_functions()?;
+            }
             up.docker.remove(name)?;
             if name == PROXY {
                 // Its certificates stay with its data.
@@ -478,8 +491,8 @@ impl Up<'_> {
         }
         self.station.make_default_tenant().await?;
         for part in &generated.parts {
-            // The proxy says nothing to stationmaster, and nothing asks it who it is.
-            if part.name == "stationmaster" || part.name == PROXY {
+            // These say nothing to stationmaster, and nothing asks them who they are.
+            if ["stationmaster", TURNTABLE, GATE, PROXY].contains(&part.name) {
                 continue;
             }
             let key = self.place.public_key(part.name)?;

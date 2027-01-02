@@ -10,11 +10,15 @@ logbook:
   version: 0.8.1
   digest: sha256:54e4c25caa258a792981e68ac19fba9125c78663028fcf65263d82eb4080e035
 signalbox:
-  version: 0.15.0
-  digest: sha256:e7763c990a82305b53ba76d7b45646980a4d2531c8b497da6d4645e46f566b43
+  version: 0.16.0
+  digest: sha256:962eba4aa364a4905cf7389898b75fb1f1b165cad377a7c6543f2001d9f99dfd
 roundhouse:
-  version: 0.17.1
-  digest: sha256:f2d2c53bfa9d8b80c8ecf28726dda5845c65f39b4344b5cc73efa0756d7d396c
+  version: 0.21.0
+  digest: sha256:1b4797be2b7516eb56e1341a0e1dce132030399c08c9824fa357646835533f2e
+# Only installed if `components.turntable.enabled` is true.
+turntable:
+  version: 0.3.0
+  digest: sha256:2d3d9a1f35d56130d2a2d51323910aa3c0d20b020d712b4157c09d04d0a704f3
 pointsman:
   version: 0.13.0
   digest: sha256:0253588457367546781884972e6d34b537aef0a3e32c45a0d604b1e804133860

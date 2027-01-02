@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -23,6 +23,28 @@ pub const COMPONENTS: [(&str, u16); 7] = [
 
 /// The proxy that opens the platform, as Docker and the backups know it.
 pub const PROXY: &str = "proxy";
+
+/// What starts functions' containers, and alone has Docker.
+pub const TURNTABLE: &str = "turntable";
+/// The other half of it, which is on functions' networks and does not have Docker.
+pub const GATE: &str = "turntable-gate";
+
+/// All that can run, in the order in which it starts.
+pub const ORDER: [&str; 10] = [
+    "stationmaster",
+    "goodshed",
+    "logbook",
+    "signalbox",
+    TURNTABLE,
+    GATE,
+    "roundhouse",
+    "pointsman",
+    "gatehouse",
+    PROXY,
+];
+
+/// The longest path of a socket file that Linux takes.
+const SOCKET_PATH: usize = 107;
 
 /// Where gatehouse answers what only this machine, and the proxy, may ask: health, metrics and `/hosts`.
 pub const MANAGE_PORT: u16 = 8041;
@@ -58,6 +80,16 @@ pub struct Settings {
     pub open: Option<Open>,
     /// Those that are wanted, in the order of [`COMPONENTS`].
     pub components: Vec<Component>,
+    /// None means that no function runs in a container. It is known to no other component than
+    /// roundhouse, and has no port.
+    pub turntable: Option<Component>,
+}
+
+impl Settings {
+    /// Where the files are behind which turntable and its gate listen.
+    pub fn sockets(&self) -> PathBuf {
+        self.folder.join("run")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -232,6 +264,10 @@ pub fn load(text: &str) -> Result<Settings, Errors> {
         }
         components.push(component(&mut check, name, usual, &at, raw));
     }
+    let turntable = given.remove(TURNTABLE).flatten();
+    // Whoever has Docker has the machine, so nobody gets this without asking.
+    let turntable = turntable.filter(|raw| raw.enabled == Some(true));
+    let turntable = turntable.map(|raw| turntable_of(&mut check, raw, &components, &folder));
     for name in given.keys() {
         check.fail(&format!("components.{name}"), "there is no such component");
     }
@@ -253,7 +289,55 @@ pub fn load(text: &str) -> Result<Settings, Errors> {
         backs_up_logs,
         open,
         components,
+        turntable,
     })
+}
+
+fn turntable_of(
+    check: &mut Check<'_>,
+    raw: ComponentFile,
+    components: &[Component],
+    folder: &Path,
+) -> Component {
+    let at = format!("components.{TURNTABLE}");
+    if !components.iter().any(|one| one.name == "roundhouse") {
+        let problem = "it is for roundhouse, which is left out";
+        check.fail(&format!("{at}.enabled"), problem);
+    }
+    if raw.port.is_some() {
+        check.fail(&format!("{at}.port"), "it has none");
+    }
+    if raw.env_file.is_some() {
+        check.fail(&format!("{at}.env_file"), "it takes none");
+    }
+    let longest = folder.join("run").join("turntable.sock");
+    if longest.as_os_str().len() > SOCKET_PATH {
+        check.fail("folder", "its path is too long for turntable's files");
+    }
+    let turntable = component(check, TURNTABLE, 0, &at, raw);
+    for (section, keys) in [
+        ("name", &[][..]),
+        ("listen", &[]),
+        ("engine", &["socket"]),
+        ("gate", &["container", "listen"]),
+    ] {
+        let Some(set) = turntable.config.get(section) else {
+            continue;
+        };
+        let field = format!("{at}.config.{section}");
+        let problem = "trainset decides this, as it connects the components";
+        match set {
+            _ if keys.is_empty() => check.fail(&field, problem),
+            Value::Object(set) => {
+                for key in keys.iter().filter(|key| set.contains_key(**key)) {
+                    check.fail(&format!("{field}.{key}"), problem);
+                }
+            }
+            // It would replace the section, and what trainset sets in it.
+            _ => check.fail(&field, "must have settings by name"),
+        }
+    }
+    turntable
 }
 
 fn open(check: &mut Check<'_>, raw: OpenFile, components: &[Component]) -> Open {
@@ -463,6 +547,10 @@ fn component(
     if is_connected && config.contains_key("signalbox") {
         let problem = "trainset decides this, as it connects the components";
         check.fail(&format!("{at}.config.signalbox"), problem);
+    }
+    if name == "roundhouse" && config.contains_key(TURNTABLE) {
+        let problem = "trainset decides this; set `components.turntable.enabled` instead";
+        check.fail(&format!("{at}.config.{TURNTABLE}"), problem);
     }
     let fixed: &[(&str, &str)] = match name {
         "gatehouse" => &[
